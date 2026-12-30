@@ -10,6 +10,8 @@
       canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
       #vignette { position: fixed; inset: 0; pointer-events: none;
         background: radial-gradient(ellipse at 50% 48%, transparent 48%, rgba(3, 7, 14, 0.72) 100%); }
+      #keys { position: fixed; left: 12px; bottom: 10px; pointer-events: none; color: #b9c6c4;
+        font: 13px/1 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
       #fps { position: fixed; right: 12px; bottom: 10px; pointer-events: none; color: #b9c6c4;
         font: 13px/1 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
     </style>
@@ -17,6 +19,7 @@
   <body>
     <canvas id="view" aria-label="A moonlit forest clearing with a campfire and ruins"></canvas>
     <div id="vignette"></div>
+    <div id="keys">Click: walk · Right-click or T: throw · Drag: turn · Wheel: zoom</div>
     <div id="fps"></div>
     <script type="module" src="./looktest/main.ts"></script>
   </body>

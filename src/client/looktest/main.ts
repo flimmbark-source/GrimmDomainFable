@@ -10,6 +10,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { flame, foliage, ground, mist, painted, projected, texture } from './materials.ts';
+import { createWalkabout, type Blocker } from './walkabout.ts';
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
@@ -197,6 +198,11 @@ function buildRocks(): void {
   }
   solid(merge(ring), projected('stone', 1.6), FIRE.x, heightAt(FIRE.x, FIRE.z), FIRE.z);
 }
+function paintAll(g: THREE.BufferGeometry, c: THREE.Color): THREE.BufferGeometry {
+  const f = g.toNonIndexed();
+  paint(f, () => c);
+  return f;
+}
 function buildPlants(): void {
   const s = rng(88);
   const cross = (w: number, h: number, n: number) => {
@@ -236,12 +242,14 @@ function buildPlants(): void {
   // Glowing mushrooms: small cold lights that lead the eye into the dark.
   const cap = new THREE.LatheGeometry([[0.05, 0.13], [0.2, 0.11], [0.27, 0.1], [0.25, 0.17], [0.19, 0.26], [0.1, 0.31], [0, 0.32]].map(([a, b]) => new THREE.Vector2(a, b)), 12);
   const stem = new THREE.CylinderGeometry(0.035, 0.055, 0.2, 7).translate(0, 0.06, 0);
-  const capMat = new THREE.MeshLambertMaterial({ color: 0x3f9fb0, emissive: 0x0f8f9c, emissiveIntensity: 0.14 });
+  const spots = [[0, 0.31, 0.03, 0.05], [0.13, 0.25, 0.08, 0.04], [-0.1, 0.27, 0.11, 0.035], [0.04, 0.24, -0.15, 0.045], [-0.16, 0.2, -0.05, 0.035]].map(([x, y, z, q]) => paintAll(new THREE.SphereGeometry(q!, 7, 5).scale(1, 0.6, 1).translate(x!, y!, z!), new THREE.Color(1.5, 1.7, 1.5)));
+  const capShape = merge([part(cap, new THREE.Color(0.3, 0.95, 1), new THREE.Color(0.1, 0.24, 0.42)), ...spots]);
+  const capMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x0a4450, emissiveIntensity: 0.5 });
   const stemMat = new THREE.MeshLambertMaterial({ color: 0xb8c9b8, emissive: 0x2a6a70, emissiveIntensity: 0.6 });
   for (const [cx, cz] of [[-8.3, -2.2], [-12.4, -1.6], [3.4, -8.8], [12.8, -1.2], [-5.6, 9.4], [9.4, 6.4]] as const) {
     for (let i = 0; i < 6; i += 1) {
       const x = cx + between(s, -1.1, 1.1), z = cz + between(s, -0.8, 0.8), k = between(s, 0.45, 1.05);
-      for (const [g, m] of [[cap, capMat], [stem, stemMat]] as const) solid(g, m, x, heightAt(x, z), z).scale.setScalar(k);
+      for (const [g, m] of [[capShape, capMat], [stem, stemMat]] as const) solid(g, m, x, heightAt(x, z), z).scale.setScalar(k);
     }
     const glow = new THREE.PointLight(0x35d6de, 1.5, 5, 1.6);
     glow.position.set(cx, heightAt(cx, cz) + 1.1, cz);
@@ -330,10 +338,10 @@ function buildCamp(): void {
   lamp.castShadow = false;
   solid(new THREE.ConeGeometry(0.25, 0.2, 6), iron, lx - 0.82, ly + 2.6, lz).castShadow = false;
   solid(new THREE.CylinderGeometry(0.2, 0.17, 0.07, 6), iron, lx - 0.82, ly + 2.17, lz).castShadow = false;
-  const glow = new THREE.PointLight(0xffb765, 15, 8, 1.8);
+  const glow = new THREE.PointLight(0xffb765, 8, 8, 1.4);
   glow.position.set(lx - 0.82, ly + 2.3, lz + 0.1);
   scene.add(glow);
-  flickers.push({ light: glow, base: 15, speed: 5 });
+  flickers.push({ light: glow, base: 8, speed: 5 });
 }
 function clothTexture(): THREE.Texture {
   const t = texture('dirt');
@@ -407,6 +415,18 @@ buildPlants();
 buildCamp();
 buildLight();
 
+// ---- The Alchemist ---------------------------------------------------------------------
+const cross = (x: number, z: number): [number, number] => [RUIN.x + Math.cos(-0.42) * x + Math.sin(-0.42) * z, RUIN.z - Math.sin(-0.42) * x + Math.cos(-0.42) * z];
+const blockers: Blocker[] = [
+  ...trunks.map((t) => ({ x: t.x, z: t.z, r: 0.95 * t.s })),
+  { x: FIRE.x, z: FIRE.z, r: 1.15 }, { x: -4.9, z: -2.1, r: 1.5 }, { x: -8, z: 0.6, r: 0.8 }, { x: -6.95, z: 1.15, r: 0.5 },
+  { x: 2.9, z: 5.1, r: 0.55 }, { x: 4.1, z: 0.4, r: 0.2 }, { x: -7.2, z: 2, r: 0.5 }, { x: FIRE.x + 1.15, z: FIRE.z + 0.95, r: 0.4 },
+  ...[-0.8, 0, 0.8].map((d) => ({ x: FIRE.x - 0.4 + d, z: FIRE.z + 2.5 - d * 0.14, r: 0.36 })), ...[-0.7, 0, 0.7].map((d) => ({ x: FIRE.x + 2.5, z: FIRE.z - 0.2 + d, r: 0.36 })),
+  ...([[-6.6, -8.4, 1.7], [-5, -9.2, 1], [11.6, 1.6, 1.8], [10.4, 3.2, 1], [12.6, 3.6, 1.2], [-13, 4.6, 1.5], [-11.8, 5.9, 0.85], [4.4, 7.4, 0.9], [5.5, 8, 0.6]] as const).map(([x, z, r0]) => ({ x, z, r: r0 })),
+  ...([[-2, 0, 0.8], [2, 0, 0.8], [-3.8, 0.1, 0.6], [-4.8, 0.45, 0.6], [-5.9, 0.85, 0.6], [-7, 1.2, 0.6], [-8.1, 1.6, 0.6], [3.8, 0.2, 0.6], [4.7, 0.8, 0.6], [5.6, 1.5, 0.6], [6.5, 2.1, 0.6], [0.7, 1.9, 0.55], [1.8, 2.7, 0.5], [-0.5, 3.1, 0.45], [3, 3.2, 0.5]] as const).map(([x, z, r0]) => { const [wx, wz] = cross(x, z); return { x: wx, z: wz, r: r0 }; }),
+];
+const hero = createWalkabout(scene, heightAt, blockers, V(1.5, 0, 3.6));
+
 // ---- Camera: the RTS angle the game already uses, closer in -------------------------
 const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
 const view = { distance: 27, yaw: 0, tilt: (56 * Math.PI) / 180, focus: V(0, 0.8, -0.6) };
@@ -429,17 +449,51 @@ function resize(): void {
 }
 addEventListener('resize', resize);
 resize();
-canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.distance = THREE.MathUtils.clamp(view.distance * (1 + e.deltaY * 0.001), 12, 34); }, { passive: false });
-canvas.addEventListener('pointerdown', (e) => canvas.setPointerCapture(e.pointerId));
-canvas.addEventListener('pointermove', (e) => { if (e.buttons) view.yaw = THREE.MathUtils.clamp(view.yaw - e.movementX * 0.004, -0.8, 0.8); });
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.distance = THREE.MathUtils.clamp(view.distance * (1 + e.deltaY * 0.001), 7, 34); }, { passive: false });
+/** The ground under the pointer. */
+const ray = new THREE.Raycaster();
+function groundAt(e: { clientX: number; clientY: number }): THREE.Vector3 | null {
+  ray.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2), camera);
+  const p = ray.ray.origin.clone();
+  for (let i = 0; i < 900; i += 1) {
+    p.addScaledVector(ray.ray.direction, 0.07);
+    if (p.y <= heightAt(p.x, p.z)) return Math.abs(p.x) < 20 && Math.abs(p.z) < 20 ? p : null;
+  }
+  return null;
+}
+// Click or tap to walk, right-click (or T) to throw, drag to turn the camera.
+let press: { x: number; y: number; button: number; dragged: boolean } | null = null;
+const pointer = { clientX: innerWidth / 2, clientY: innerHeight / 2 };
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); press = { x: e.clientX, y: e.clientY, button: e.button, dragged: false }; });
+canvas.addEventListener('pointermove', (e) => {
+  pointer.clientX = e.clientX;
+  pointer.clientY = e.clientY;
+  if (!press) return;
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) press.dragged = true;
+  if (press.dragged) view.yaw -= e.movementX * 0.005;
+});
+canvas.addEventListener('pointerup', (e) => {
+  const p = press && !press.dragged ? groundAt(e) : null;
+  if (p) { if (press!.button === 2) hero.throwAt(p); else hero.goTo(p); }
+  press = null;
+});
+canvas.addEventListener('pointercancel', () => { press = null; });
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 't') { const p = groundAt(pointer); if (p) hero.throwAt(p); } });
 
 const params = new URLSearchParams(location.search);
 if (params.has('d')) view.distance = Number(params.get('d'));
 if (params.has('x')) view.focus.set(Number(params.get('x')), 0.8, Number(params.get('z') ?? 0));
+const still = params.has('x');
+if (params.has('yaw')) hero.face(Number(params.get('yaw')));
 const label = document.querySelector('#fps')!;
-let frames = 0, since = performance.now();
+let frames = 0, since = performance.now(), last = since;
 function draw(now: number): void {
   time.value = now / 1000;
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!params.has('hold')) hero.update(dt);
+  if (!still) view.focus.lerp(V(hero.position.x * 0.8, hero.position.y + 0.8, hero.position.z * 0.8 - 1.6), Math.min(1, dt * 2.5));
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
   for (const e of embers) {
     const p = e.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -454,3 +508,5 @@ function draw(now: number): void {
   requestAnimationFrame(draw);
 }
 THREE.DefaultLoadingManager.onLoad = () => requestAnimationFrame(draw);
+
+Object.assign(window, { looktest: { hero, view, V } });

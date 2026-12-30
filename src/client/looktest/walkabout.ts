@@ -1,0 +1,163 @@
+/**
+ * Lets you walk the Alchemist around the look-test clearing and throw a vial.
+ * Local and throwaway: the real game moves heroes on the server.
+ */
+import * as THREE from 'three';
+import { createAlchemist } from './alchemist.ts';
+
+export interface Blocker { x: number; z: number; r: number }
+interface Vial { mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
+interface Splash { ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; light: THREE.PointLight; drops: THREE.Mesh[]; speeds: THREE.Vector3[]; age: number }
+
+const SPEED = 3.9, BODY = 0.45, REACH = 9;
+
+export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: number) => number, blockers: Blocker[], start: THREE.Vector3) {
+  const her = createAlchemist();
+  her.root.position.set(start.x, heightAt(start.x, start.z), start.z);
+  let facing = 0.35, path: THREE.Vector3[] = [], aim: THREE.Vector3 | null = null;
+  scene.add(her.root);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.7, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x9be86a, transparent: true, opacity: 0.55, depthWrite: false }));
+  scene.add(ring);
+  const mark = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.32, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xd8f6a8, transparent: true, opacity: 0, depthWrite: false }));
+  scene.add(mark);
+  const vials: Vial[] = [], splashes: Splash[] = [];
+  const liquid = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.9, 0.35) });
+  // One light, reused, so a throw never recompiles materials.
+  const flash = new THREE.PointLight(0x8cff52, 0, 8, 1.6);
+  scene.add(flash);
+
+  // Walkable grid, worked out once: the clearing never changes.
+  const CELL = 0.35, HALF = 20, N = Math.ceil((HALF * 2) / CELL);
+  const open = new Uint8Array(N * N);
+  const mid = (i: number) => (i + 0.5) * CELL - HALF;
+  const cellOf = (v: number) => THREE.MathUtils.clamp(Math.floor((v + HALF) / CELL), 0, N - 1);
+  const free = (x: number, z: number) => blockers.every((b) => Math.hypot(b.x - x, b.z - z) >= b.r + BODY);
+  for (let i = 0; i < N * N; i += 1) open[i] = free(mid(i % N), mid(Math.floor(i / N))) ? 1 : 0;
+  const clear = (a: THREE.Vector3, b: THREE.Vector3) => {
+    const steps = Math.ceil(a.distanceTo(b) / 0.15);
+    for (let i = 0; i <= steps; i += 1) if (!free(THREE.MathUtils.lerp(a.x, b.x, i / steps), THREE.MathUtils.lerp(a.z, b.z, i / steps))) return false;
+    return true;
+  };
+  /** Shortest way to the reachable cell nearest the click, then straightened. */
+  function findPath(from: THREE.Vector3, to: THREE.Vector3): THREE.Vector3[] {
+    const start = cellOf(from.z) * N + cellOf(from.x);
+    const cost = new Float32Array(N * N).fill(Infinity), back = new Int32Array(N * N).fill(-1);
+    const buckets: number[][] = [[start]];
+    cost[start] = 0;
+    let best = start, bestGap = Infinity;
+    for (let b = 0; b < buckets.length; b += 1) {
+      for (const c of buckets[b] ?? []) {
+        if (Math.round(cost[c]! * 5) !== b) continue;
+        const cx = c % N, cz = Math.floor(c / N), gap = Math.hypot(mid(cx) - to.x, mid(cz) - to.z);
+        if (gap < bestGap) { bestGap = gap; best = c; }
+        for (let dz = -1; dz <= 1; dz += 1) for (let dx = -1; dx <= 1; dx += 1) {
+          const nx = cx + dx, nz = cz + dz, n = nz * N + nx;
+          if ((!dx && !dz) || nx < 0 || nz < 0 || nx >= N || nz >= N || !open[n]) continue;
+          if (dx && dz && (!open[cz * N + nx] || !open[nz * N + cx])) continue;
+          const next = cost[c]! + (dx && dz ? 1.4 : 1);
+          if (next < cost[n]!) { cost[n] = next; back[n] = c; (buckets[Math.round(next * 5)] ??= []).push(n); }
+        }
+      }
+    }
+    const cells: THREE.Vector3[] = [];
+    for (let c = best; c !== -1 && c !== start; c = back[c]!) cells.unshift(new THREE.Vector3(mid(c % N), 0, mid(Math.floor(c / N))));
+    if (free(to.x, to.z) && bestGap < CELL) cells.push(to.clone().setY(0));
+    const out: THREE.Vector3[] = [];
+    let at = from.clone().setY(0);
+    while (cells.length) {
+      let far = 0;
+      for (let i = cells.length - 1; i > 0; i -= 1) if (clear(at, cells[i]!)) { far = i; break; }
+      at = cells[far]!;
+      out.push(at);
+      cells.splice(0, far + 1);
+    }
+    return out;
+  }
+  function step(dt: number): number {
+    if (aim) return 0;
+    const p = her.root.position;
+    let left = SPEED * dt;
+    const from = p.clone();
+    while (path.length && left > 1e-5) {
+      const d = Math.hypot(path[0]!.x - p.x, path[0]!.z - p.z);
+      if (d <= left) { p.x = path[0]!.x; p.z = path[0]!.z; left -= d; path.shift(); continue; }
+      p.x += ((path[0]!.x - p.x) / d) * left;
+      p.z += ((path[0]!.z - p.z) / d) * left;
+      left = 0;
+    }
+    p.y = heightAt(p.x, p.z);
+    const went = Math.hypot(p.x - from.x, p.z - from.z);
+    if (went > 1e-4) turnTo(Math.atan2(p.x - from.x, p.z - from.z), dt, 11);
+    return Math.min(1, went / Math.max(1e-5, SPEED * dt));
+  }
+  function turnTo(yaw: number, dt: number, rate: number): void {
+    const diff = THREE.MathUtils.euclideanModulo(yaw - facing + Math.PI, Math.PI * 2) - Math.PI;
+    facing += diff * Math.min(1, dt * rate);
+  }
+  function burst(at: THREE.Vector3): void {
+    const r = new THREE.Mesh(new THREE.RingGeometry(0.55, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x9dff5a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    r.position.copy(at).setY(at.y + 0.08);
+    const drops: THREE.Mesh[] = [], speeds: THREE.Vector3[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.05 + (i % 4) * 0.022, 7, 6), liquid);
+      m.position.copy(at);
+      const a = i * 2.4, v = 1.2 + (i % 5) * 0.6;
+      speeds.push(new THREE.Vector3(Math.cos(a) * v, 2.6 + (i % 3) * 1.1, Math.sin(a) * v));
+      drops.push(m);
+      scene.add(m);
+    }
+    scene.add(r);
+    flash.position.copy(at).setY(at.y + 0.8);
+    splashes.push({ ring: r, light: flash, drops, speeds, age: 0 });
+  }
+
+  return {
+    position: her.root.position,
+    goTo(p: THREE.Vector3): void {
+      path = findPath(her.root.position, p);
+      const end = path[path.length - 1] ?? her.root.position;
+      mark.position.set(end.x, heightAt(end.x, end.z) + 0.07, end.z);
+      mark.material.opacity = 0.9;
+    },
+    throwAt(p: THREE.Vector3): void {
+      if (aim) return;
+      const d = p.clone().sub(her.root.position).setY(0);
+      if (d.length() > REACH) d.setLength(REACH);
+      aim = her.root.position.clone().add(d);
+      aim.y = heightAt(aim.x, aim.z);
+      her.throwVial();
+    },
+    face(yaw: number): void { facing = yaw; },
+    update(dt: number): void {
+      const pace = step(dt);
+      if (aim) turnTo(Math.atan2(aim.x - her.root.position.x, aim.z - her.root.position.z), dt, 14);
+      her.root.rotation.y = facing;
+      her.update(dt, pace);
+      if (her.released && aim) {
+        const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 9), liquid);
+        const from = her.hand(new THREE.Vector3());
+        scene.add(mesh);
+        vials.push({ mesh, from, to: aim, age: 0, time: 0.32 + from.distanceTo(aim) * 0.05 });
+        aim = null;
+      }
+      for (const v of [...vials]) {
+        v.age += dt;
+        const u = Math.min(1, v.age / v.time);
+        v.mesh.position.lerpVectors(v.from, v.to, u).setY(THREE.MathUtils.lerp(v.from.y, v.to.y, u) + Math.sin(u * Math.PI) * (0.8 + v.from.distanceTo(v.to) * 0.17));
+        if (u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); burst(v.to); }
+      }
+      flash.intensity = Math.max(0, flash.intensity - dt * 90);
+      for (const s of [...splashes]) {
+        if (s.age === 0) flash.intensity = 38;
+        s.age += dt;
+        s.ring.scale.setScalar(0.4 + Math.sqrt(Math.min(1, s.age / 0.5)) * 1.9);
+        s.ring.material.opacity = Math.max(0, 1 - s.age / 0.5);
+        s.drops.forEach((d, i) => { s.speeds[i]!.y -= 9.8 * dt; d.position.addScaledVector(s.speeds[i]!, dt); d.scale.setScalar(Math.max(0.01, 1 - s.age / 0.75)); });
+        if (s.age > 0.75) { scene.remove(s.ring, ...s.drops); s.ring.geometry.dispose(); s.ring.material.dispose(); s.drops.forEach((d) => d.geometry.dispose()); splashes.splice(splashes.indexOf(s), 1); }
+      }
+      ring.position.copy(her.root.position).setY(her.root.position.y + 0.06);
+      mark.material.opacity = Math.max(0, mark.material.opacity - dt * 1.8);
+      mark.scale.setScalar(0.6 + mark.material.opacity * 0.6);
+    },
+  };
+}
