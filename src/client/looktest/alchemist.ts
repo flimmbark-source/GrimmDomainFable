@@ -30,22 +30,27 @@ function coat(name: string, repeatX = 1, repeatY = 1, patch?: (s: { vertexShader
 
 const LOW = new THREE.Color(0.32, 0.3, 0.42), HIGH = new THREE.Color(1.22, 1.16, 1.06);
 /** Painted light: dark underneath, light on top. */
-function tone(g: THREE.BufferGeometry, low = LOW, high = HIGH): THREE.BufferGeometry {
+export function tone(g: THREE.BufferGeometry, low = LOW, high = HIGH): THREE.BufferGeometry {
   const f = g.index ? g.toNonIndexed() : g;
   f.computeBoundingBox();
   const { min, max } = f.boundingBox!;
   paint(f, (p, n) => low.clone().lerp(high, THREE.MathUtils.clamp(smooth(min.y, max.y, p.y) * 0.65 + (n.y * 0.5 + 0.5) * 0.4, 0, 1)));
   return f;
 }
-const ball = (x: number, y: number, z: number, rx: number, ry = rx, rz = rx) => new THREE.SphereGeometry(1, 12, 8).scale(rx, ry, rz).translate(x, y, z);
-const turned = (profile: [number, number][], sides = 14) => new THREE.LatheGeometry(profile.map(([a, b]) => new THREE.Vector2(a, b)), sides);
-const tube = (points: THREE.Vector3[], from: number, to = from, sides = 7) => limb(points, (t) => from + (to - from) * t, { sides, ridge: 0, texture: 0.8, detail: 5 });
+export const ball = (x: number, y: number, z: number, rx: number, ry = rx, rz = rx) => new THREE.SphereGeometry(1, 12, 8).scale(rx, ry, rz).translate(x, y, z);
+export const turned = (profile: [number, number][], sides = 14) => new THREE.LatheGeometry(profile.map(([a, b]) => new THREE.Vector2(a, b)), sides);
+export const tube = (points: THREE.Vector3[], from: number, to = from, sides = 7) => limb(points, (t) => from + (to - from) * t, { sides, ridge: 0, texture: 0.8, detail: 5 });
 
 export interface Alchemist {
   root: THREE.Group;
   /** Advance the animation. `pace` is 0 standing .. 1 at full speed. */
   update(dt: number, pace: number): void;
-  throwVial(): void;
+  /** `quick` is the on-the-move toss; `yaw` turns her upper body towards the target. */
+  throwVial(quick?: boolean, yaw?: number): void;
+  /** Mid-throw, from wind-up to recovery. */
+  readonly casting: boolean;
+  /** 0 standing .. 1 knocked out. */
+  fallen: number;
   /** World position of the throwing hand. */
   hand(out: THREE.Vector3): THREE.Vector3;
   /** True for one update, when the vial leaves the hand. */
@@ -225,7 +230,7 @@ export function createAlchemist(): Alchemist {
   root.scale.setScalar(1.08);
 
   // ---- Animation --------------------------------------------------------------------------------------------
-  let t = 0, phase = 0, moving = 0, cast = -1, twist = 0;
+  let t = 0, phase = 0, moving = 0, cast = -1, twist = 0, castRate = 1, castYaw = 0;
   const THROW = 0.95, RELEASE = 0.42;
   const key = (u: number, frames: [number, number][]) => {
     for (let i = 1; i < frames.length; i += 1) {
@@ -238,11 +243,18 @@ export function createAlchemist(): Alchemist {
     root,
     released: false,
     hand: (out) => held.getWorldPosition(out),
-    throwVial: () => { if (cast < 0) cast = 0; },
+    fallen: 0,
+    get casting() { return cast >= 0; },
+    throwVial: (quick = false, yaw = 0) => {
+      if (cast >= 0) return;
+      cast = 0;
+      castRate = quick ? 1.9 : 1;
+      castYaw = THREE.MathUtils.clamp(yaw, -1.7, 1.7);
+    },
     update(dt, pace) {
       t += dt;
       moving += (pace - moving) * Math.min(1, dt * 9);
-      phase += dt * 6.283 * 1.95 * Math.max(0.35, pace);
+      phase += dt * 6.283 * 2.15 * Math.max(0.35, pace);
       const w = moving, idle = 1 - w;
       const s = Math.sin(phase), c2 = Math.cos(phase * 2), breath = Math.sin(t * 1.9);
       // Waddle: a stout body bounces and rolls over each planted boot.
@@ -280,14 +292,14 @@ export function createAlchemist(): Alchemist {
       api.released = false;
       if (cast >= 0) {
         const before = cast / THROW;
-        cast += dt;
+        cast += dt * castRate;
         const u = cast / THROW;
         api.released = before < RELEASE && u >= RELEASE;
         const k = key(u, [[0, 0], [0.16, 1], [0.72, 1], [1, 0]]);
         const over = (o: THREE.Object3D, x: number, y: number, z: number) => {
           o.rotation.set(THREE.MathUtils.lerp(o.rotation.x, x, k), THREE.MathUtils.lerp(o.rotation.y, y, k), THREE.MathUtils.lerp(o.rotation.z, z, k));
         };
-        over(torso, key(u, [[0, 0], [0.3, -0.24], [0.5, 0.42], [1, 0.1]]), key(u, [[0, 0], [0.3, -0.62], [0.5, 0.5], [1, 0.1]]), 0);
+        over(torso, key(u, [[0, 0], [0.3, -0.24], [0.5, 0.42], [1, 0.1]]), castYaw + key(u, [[0, 0], [0.3, -0.62], [0.5, 0.5], [1, 0.1]]), 0);
         over(right.shoulder, key(u, [[0, -0.8], [0.3, -3.5], [0.44, -2.1], [0.58, -0.5], [1, -0.7]]), 0, -0.24);
         over(right.elbow, key(u, [[0, -1.2], [0.3, -1.1], [0.46, -0.12], [1, -0.9]]), 0, 0);
         over(left.shoulder, key(u, [[0, -0.3], [0.3, -1.5], [0.55, 0.5], [1, -0.2]]), 0, 0.4);
@@ -299,6 +311,11 @@ export function createAlchemist(): Alchemist {
       } else if (!holding) {
         holding = true;
         held.scale.setScalar(0.05);
+      }
+      if (api.fallen > 0) {
+        const f = smooth(0, 1, api.fallen);
+        body.rotation.x = f * 1.35;
+        body.position.y = f * 0.22;
       }
       if (holding && held.scale.x < 1) held.scale.setScalar(Math.min(1, held.scale.x + dt * 4));
     },

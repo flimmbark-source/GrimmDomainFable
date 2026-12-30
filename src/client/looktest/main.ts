@@ -6,7 +6,9 @@
  */
 import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
-import { bakeGround, flame, foliage, groundBlend, mist, painted, projected, texture } from './materials.ts';
+import { bakeGround, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
+import { AMBUSH, createAmbush, type Mood } from './ambush.ts';
+import { sound, toggleMute, wakeSound } from './sound.ts';
 import { createWalkabout, type Blocker } from './walkabout.ts';
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
 
@@ -437,13 +439,15 @@ bakeScenery(scene);
 const cross = (x: number, z: number): [number, number] => [RUIN.x + Math.cos(-0.42) * x + Math.sin(-0.42) * z, RUIN.z - Math.sin(-0.42) * x + Math.cos(-0.42) * z];
 const blockers: Blocker[] = [
   ...trunks.map((t) => ({ x: t.x, z: t.z, r: 0.95 * t.s })),
-  { x: FIRE.x, z: FIRE.z, r: 1.15 }, { x: -4.9, z: -2.1, r: 1.5 }, { x: -8, z: 0.6, r: 0.8 }, { x: -6.95, z: 1.15, r: 0.5 },
+  { x: FIRE.x, z: FIRE.z, r: 1.15, low: true }, { x: -4.9, z: -2.1, r: 1.5 }, { x: -8, z: 0.6, r: 0.8 }, { x: -6.95, z: 1.15, r: 0.5 },
   { x: 2.9, z: 5.1, r: 0.55 }, { x: 4.1, z: 0.4, r: 0.2 }, { x: -7.2, z: 2, r: 0.5 }, { x: FIRE.x + 1.15, z: FIRE.z + 0.95, r: 0.4 },
   ...[-0.8, 0, 0.8].map((d) => ({ x: FIRE.x - 0.4 + d, z: FIRE.z + 2.5 - d * 0.14, r: 0.36 })), ...[-0.7, 0, 0.7].map((d) => ({ x: FIRE.x + 2.5, z: FIRE.z - 0.2 + d, r: 0.36 })),
   ...([[-6.6, -8.4, 1.7], [-5, -9.2, 1], [11.6, 1.6, 1.8], [10.4, 3.2, 1], [12.6, 3.6, 1.2], [-13, 4.6, 1.5], [-11.8, 5.9, 0.85], [4.4, 7.4, 0.9], [5.5, 8, 0.6]] as const).map(([x, z, r0]) => ({ x, z, r: r0 })),
   ...([[-2, 0, 0.8], [2, 0, 0.8], [-3.8, 0.1, 0.6], [-4.8, 0.45, 0.6], [-5.9, 0.85, 0.6], [-7, 1.2, 0.6], [-8.1, 1.6, 0.6], [3.8, 0.2, 0.6], [4.7, 0.8, 0.6], [5.6, 1.5, 0.6], [6.5, 2.1, 0.6], [0.7, 1.9, 0.55], [1.8, 2.7, 0.5], [-0.5, 3.1, 0.45], [3, 3.2, 0.5]] as const).map(([x, z, r0]) => { const [wx, wz] = cross(x, z); return { x: wx, z: wz, r: r0 }; }),
 ];
-const hero = createWalkabout(scene, heightAt, blockers, V(1.5, 0, 3.6), soft);
+const START = V(1.5, 0, 3.6);
+const hero = createWalkabout(scene, heightAt, blockers, START, soft);
+const ambush = createAmbush(scene, hero, trunks, soft);
 
 // ---- Camera: the RTS angle the game already uses, closer in -------------------------
 const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
@@ -480,7 +484,7 @@ function groundAt(e: { clientX: number; clientY: number }): THREE.Vector3 | null
 let press: { x: number; y: number; button: number; dragged: boolean } | null = null;
 const pointer = { clientX: innerWidth / 2, clientY: innerHeight / 2 };
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); press = { x: e.clientX, y: e.clientY, button: e.button, dragged: false }; });
+canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); wakeSound(); press = { x: e.clientX, y: e.clientY, button: e.button, dragged: false }; });
 canvas.addEventListener('pointermove', (e) => {
   pointer.clientX = e.clientX;
   pointer.clientY = e.clientY;
@@ -490,11 +494,73 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointerup', (e) => {
   const p = press && !press.dragged ? groundAt(e) : null;
-  if (p) { if (press!.button === 2) hero.throwAt(p); else hero.goTo(p); }
+  if (ambush.state.mood === 'dead') restart();
+  else if (p) { if (press!.button === 2) burstAt(p); else hero.goTo(p); }
   press = null;
 });
 canvas.addEventListener('pointercancel', () => { press = null; });
-addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 't') { const p = groundAt(pointer); if (p) hero.throwAt(p); } });
+/** A burst pressed during a quick toss waits a moment instead of being lost. */
+let queued: { at: THREE.Vector3; until: number } | null = null;
+function burstAt(p: THREE.Vector3): void {
+  if (!ambush.canBurst()) return;
+  if (hero.busy) { queued = { at: p, until: time.value + 0.7 }; return; }
+  queued = null;
+  hero.throwAt(p);
+  ambush.usedBurst();
+}
+function restart(): void { ambush.restart(START); }
+const held = new Set<string>();
+addEventListener('keydown', (e) => {
+  const k = e.code;
+  wakeSound();
+  if (!e.repeat) {
+    if (ambush.state.mood === 'dead') { if (k === 'KeyR' || k === 'Space') restart(); return; }
+    if (k === 'KeyT') { const p = groundAt(pointer); if (p) burstAt(p); }
+    if ((k === 'KeyQ' || k === 'Space') && ambush.canDodge()) { hero.dodge(); ambush.usedDodge(); }
+    if (k === 'KeyM') toggleMute();
+  }
+  if (k === 'Space') e.preventDefault();
+  held.add(k);
+});
+addEventListener('keyup', (e) => held.delete(e.code));
+addEventListener('blur', () => held.clear());
+function steer(): void {
+  const x = Number(held.has('KeyD')) - Number(held.has('KeyA')), z = Number(held.has('KeyS')) - Number(held.has('KeyW'));
+  const l = Math.hypot(x, z) || 1, c = Math.cos(view.yaw), n = Math.sin(view.yaw);
+  hero.steer.set((x * c + z * n) / l, (-x * n + z * c) / l);
+}
+
+// ---- HUD ---------------------------------------------------------------------------------
+const el = (id: string) => document.getElementById(id)!;
+const hud = { eye: el('eye'), pupil: el('pupil'), hp: el('hp'), hpText: el('hpText'), foes: el('foes'), burst: el('burst'), dodge: el('dodge'), hurt: el('hurt'), over: el('over'), edge: el('edge') };
+let shown: Mood | null = null, shownHp = -1, shownFoes = -1;
+const edge = new THREE.Vector3();
+/** Points to a Scout who is noticing her from outside the picture. */
+function drawEdge(): void {
+  const f = ambush.scout, watched = f.live && (ambush.state.mood === 'noticed' || (f.aware > 0.12 && ambush.state.mood === 'calm') || f.act === 'horn');
+  edge.set(f.x, 1.2, f.z).project(camera);
+  const outside = Math.abs(edge.x) > 0.96 || Math.abs(edge.y) > 0.94;
+  hud.edge.style.display = watched && outside ? 'block' : 'none';
+  if (!watched || !outside) return;
+  const k = 1 / Math.max(Math.abs(edge.x) / 0.92, Math.abs(edge.y) / 0.84), x = edge.x * k, y = edge.y * k;
+  hud.edge.style.transform = `translate(${((x + 1) / 2) * innerWidth}px, ${((1 - y) / 2) * innerHeight}px) rotate(${Math.atan2(-y * innerHeight, x * innerWidth)}rad)`;
+  hud.edge.style.color = f.act === 'horn' ? '#ff4a2c' : '#ffd84a';
+}
+function drawHud(): void {
+  drawEdge();
+  const s = ambush.state, hp = Math.ceil(s.hp);
+  if (s.mood !== shown) { shown = s.mood; document.body.dataset.mood = s.mood; }
+  if (hp !== shownHp) { shownHp = hp; hud.hp.style.transform = `scaleX(${s.hp / AMBUSH.heroHp})`; hud.hpText.textContent = `${hp} / ${AMBUSH.heroHp}`; }
+  const n = s.mood === 'hunted' || s.mood === 'searching' ? s.hunters : 0;
+  if (n !== shownFoes) { shownFoes = n; hud.foes.textContent = n ? String(n) : ''; }
+  hud.eye.style.setProperty('--open', String(s.mood === 'calm' || s.mood === 'noticed' ? 0.12 + s.attention * 0.88 : s.mood === 'dead' ? 0 : 1));
+  hud.burst.style.setProperty('--wait', String(s.burst / AMBUSH.burst.cooldown));
+  hud.dodge.style.setProperty('--wait', String(s.dodge / AMBUSH.dodge.cooldown));
+  hud.hurt.style.opacity = String(Math.max(s.hurt * 0.75, s.hp < 45 && s.mood !== 'dead' ? 0.35 + 0.15 * Math.sin(time.value * 6) : 0));
+}
+hud.burst.addEventListener('click', () => { const f = ambush.foes.find((o) => o.live); burstAt(f ? V(f.x, 0, f.z) : V(hero.position.x + Math.sin(hero.facing) * 4, 0, hero.position.z + Math.cos(hero.facing) * 4)); });
+hud.dodge.addEventListener('click', () => { if (ambush.canDodge()) { hero.dodge(); ambush.usedDodge(); } });
+hud.over.addEventListener('click', restart);
 
 const params = new URLSearchParams(location.search);
 if (params.has('d')) view.distance = Number(params.get('d'));
@@ -508,11 +574,18 @@ const raw = String(renderer.getContext().getParameter(info ? info.UNMASKED_RENDE
 const chip = /swiftshader|llvmpipe|basic render|software/i.test(raw) ? 'NO GRAPHICS ACCELERATION' : raw.replace(/^ANGLE \((?:[^,]*, )?/, '').replace(/ ?(\(0x|Direct3D|OpenGL|, ).*$/, '').replace(/\)$/, '');
 let slow = 0;
 let frames = 0, since = performance.now(), last = since;
+function tick(dt: number): void {
+  steer();
+  if (queued && time.value > queued.until) queued = null;
+  if (queued && !hero.busy) burstAt(queued.at);
+  hero.update(dt);
+  if (!params.has('peace')) ambush.update(dt, camera);
+}
 function draw(now: number): void {
   time.value = now / 1000;
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (!params.has('hold')) hero.update(dt);
+  if (!params.has('hold')) tick(dt);
   if (!still) view.focus.lerp(V(hero.position.x * 0.8, hero.position.y + 0.8, hero.position.z * 0.8 - 1.6), Math.min(1, dt * 2.5));
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
   for (const e of embers) {
@@ -521,6 +594,12 @@ function draw(now: number): void {
     p.needsUpdate = true;
   }
   aim();
+  const jolt = ambush.state.shake ** 2 * 0.9;
+  camera.position.x += Math.sin(now * 0.09) * jolt;
+  camera.position.y += Math.sin(now * 0.12 + 1) * jolt;
+  camera.updateMatrixWorld();
+  heroView.value.copy(hero.position).setY(hero.position.y + 0.9).applyMatrix4(camera.matrixWorldInverse);
+  drawHud();
   renderer.render(scene, camera);
   frames += 1;
   if (now - since > 1000) {
@@ -537,6 +616,13 @@ function draw(now: number): void {
 }
 // The scenery never moves, so its shadows are drawn once, when the leaf textures are in.
 renderer.shadowMap.autoUpdate = false;
-THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, GROUND); renderer.shadowMap.needsUpdate = true; requestAnimationFrame(draw); };
+THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, GROUND); renderer.shadowMap.needsUpdate = true;
+  // Show the pack once behind the loading screen, so its first appearance never stutters.
+  ambush.foes.forEach((f) => { f.body.root.visible = true; f.body.root.position.set(0, -6, 0); });
+  aim();
+  renderer.render(scene, camera);
+  ambush.foes.forEach((f) => { f.body.root.visible = false; });
+  requestAnimationFrame(draw);
+};
 
-Object.assign(window, { looktest: { hero, view, V, renderer, scene, camera, THREE } });
+Object.assign(window, { looktest: { hero, view, V, ambush, tick, sound, renderer, scene, camera, THREE } });

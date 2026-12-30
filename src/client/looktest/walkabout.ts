@@ -5,21 +5,26 @@
 import * as THREE from 'three';
 import { createAlchemist } from './alchemist.ts';
 
-export interface Blocker { x: number; z: number; r: number }
-interface Vial { mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
+export interface Blocker { x: number; z: number; r: number; /** Too low to hide behind. */ low?: boolean }
+interface Vial { mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number; land: ((at: THREE.Vector3) => void) | null; chase: (() => THREE.Vector3) | null }
 interface Splash { ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; drops: THREE.Mesh[]; speeds: THREE.Vector3[]; age: number }
 
-const SPEED = 3.9, BODY = 0.45, REACH = 9;
+const SPEED = 5.2, BODY = 0.45, REACH = 9;
 
 export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: number) => number, blockers: Blocker[], start: THREE.Vector3, soft: THREE.Texture) {
   const her = createAlchemist();
   her.root.position.set(start.x, heightAt(start.x, start.z), start.z);
   let facing = 0.35, path: THREE.Vector3[] = [], aim: THREE.Vector3 | null = null;
+  let toss: { at: () => THREE.Vector3; land: () => void } | null = null;
+  const steer = new THREE.Vector2();
+  const dash = { x: 0, z: 0, left: 0 };
+  const hooks: { onBurst: ((at: THREE.Vector3) => void) | null; slow: number; down: boolean } = { onBurst: null, slow: 1, down: false };
   scene.add(her.root);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.7, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x9be86a, transparent: true, opacity: 0.55, depthWrite: false }));
   scene.add(ring);
   const mark = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.32, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xd8f6a8, transparent: true, opacity: 0, depthWrite: false }));
   scene.add(mark);
+  const vialShape = new THREE.SphereGeometry(0.11, 10, 7);
   const vials: Vial[] = [], splashes: Splash[] = [];
   const liquid = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.9, 0.35) });
   const decal = (size: number, material: THREE.MeshBasicMaterial) => {
@@ -79,9 +84,30 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
     return out;
   }
   function step(dt: number): number {
-    if (aim) return 0;
     const p = her.root.position;
-    let left = SPEED * dt;
+    /** Move by hand, sliding along whatever is in the way. */
+    const nudge = (dx: number, dz: number) => {
+      if (free(p.x + dx, p.z + dz)) { p.x += dx; p.z += dz; } else if (free(p.x + dx, p.z)) p.x += dx; else if (free(p.x, p.z + dz)) p.z += dz;
+      p.x = THREE.MathUtils.clamp(p.x, -HALF + 1, HALF - 1);
+      p.z = THREE.MathUtils.clamp(p.z, -HALF + 1, HALF - 1);
+      p.y = heightAt(p.x, p.z);
+    };
+    if (hooks.down) return 0;
+    if (dash.left > 0) {
+      dash.left -= dt;
+      nudge(dash.x * 14 * dt, dash.z * 14 * dt);
+      turnTo(Math.atan2(dash.x, dash.z), dt, 25);
+      return 1;
+    }
+    if (aim) return 0;
+    let left = SPEED * hooks.slow * dt;
+    if (steer.lengthSq() > 0) {
+      path = [];
+      const was = p.clone();
+      nudge(steer.x * left, steer.y * left);
+      turnTo(Math.atan2(steer.x, steer.y), dt, 12);
+      return Math.min(1, was.distanceTo(p) / Math.max(1e-5, SPEED * dt));
+    }
     const from = p.clone();
     while (path.length && left > 1e-5) {
       const d = Math.hypot(path[0]!.x - p.x, path[0]!.z - p.z);
@@ -119,6 +145,31 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
 
   return {
     position: her.root.position,
+    hooks, steer, findPath, free, heightAt, blockers,
+    grid: { open, N, CELL, HALF, mid, cellOf },
+    get facing() { return facing; },
+    get busy() { return aim !== null || toss !== null || her.casting || dash.left > 0; },
+    /** Quick toss at a moving target, without breaking stride. */
+    tossAt(at: () => THREE.Vector3, land: () => void): void {
+      if (aim || toss || her.casting || hooks.down) return;
+      toss = { at, land };
+      const p = at();
+      const yaw = Math.atan2(p.x - her.root.position.x, p.z - her.root.position.z) - facing;
+      her.throwVial(true, THREE.MathUtils.euclideanModulo(yaw + Math.PI, Math.PI * 2) - Math.PI);
+    },
+    dodge(): void {
+      if (dash.left > 0 || hooks.down) return;
+      const way = steer.lengthSq() > 0 ? steer : path[0] ? new THREE.Vector2(path[0].x - her.root.position.x, path[0].z - her.root.position.z).normalize() : new THREE.Vector2(Math.sin(facing), Math.cos(facing));
+      Object.assign(dash, { x: way.x, z: way.y, left: 0.27 });
+      aim = null;
+    },
+    reset(at: THREE.Vector3): void {
+      her.root.position.set(at.x, heightAt(at.x, at.z), at.z);
+      path = [];
+      aim = toss = null;
+      hooks.down = false;
+      her.fallen = 0;
+    },
     goTo(p: THREE.Vector3): void {
       path = findPath(her.root.position, p);
       const end = path[path.length - 1] ?? her.root.position;
@@ -126,7 +177,7 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
       mark.material.opacity = 0.9;
     },
     throwAt(p: THREE.Vector3): void {
-      if (aim) return;
+      if (aim || toss || her.casting || hooks.down) return;
       const d = p.clone().sub(her.root.position).setY(0);
       if (d.length() > REACH) d.setLength(REACH);
       aim = her.root.position.clone().add(d);
@@ -139,18 +190,28 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
       if (aim) turnTo(Math.atan2(aim.x - her.root.position.x, aim.z - her.root.position.z), dt, 14);
       her.root.rotation.y = facing;
       her.update(dt, pace);
+      if (hooks.down) her.fallen = Math.min(1, her.fallen + dt * 2.4);
+      if (her.released && toss) {
+        const mesh = new THREE.Mesh(vialShape, liquid);
+        mesh.scale.setScalar(0.75);
+        const from = her.hand(new THREE.Vector3()), to = toss.at().clone();
+        scene.add(mesh);
+        vials.push({ mesh, from, to, age: 0, time: 0.12 + from.distanceTo(to) * 0.035, land: toss.land, chase: toss.at });
+        toss = null;
+      }
       if (her.released && aim) {
-        const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 9), liquid);
+        const mesh = new THREE.Mesh(vialShape, liquid);
         const from = her.hand(new THREE.Vector3());
         scene.add(mesh);
-        vials.push({ mesh, from, to: aim, age: 0, time: 0.32 + from.distanceTo(aim) * 0.05 });
+        vials.push({ mesh, from, to: aim, age: 0, time: 0.32 + from.distanceTo(aim) * 0.05, land: null, chase: null });
         aim = null;
       }
       for (const v of [...vials]) {
         v.age += dt;
         const u = Math.min(1, v.age / v.time);
-        v.mesh.position.lerpVectors(v.from, v.to, u).setY(THREE.MathUtils.lerp(v.from.y, v.to.y, u) + Math.sin(u * Math.PI) * (0.8 + v.from.distanceTo(v.to) * 0.17));
-        if (u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); burst(v.to); }
+        if (v.chase) v.to.copy(v.chase());
+        v.mesh.position.lerpVectors(v.from, v.to, u).setY(THREE.MathUtils.lerp(v.from.y, v.to.y, u) + Math.sin(u * Math.PI) * (v.chase ? 0.25 : 0.8 + v.from.distanceTo(v.to) * 0.17));
+        if (u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); if (v.land) v.land(v.to); else { burst(v.to); hooks.onBurst?.(v.to); } }
       }
       flash.material.opacity = Math.max(0, flash.material.opacity - dt * 2.2);
       flash.visible = flash.material.opacity > 0;
@@ -168,3 +229,5 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
     },
   };
 }
+
+export type Walkabout = ReturnType<typeof createWalkabout>;

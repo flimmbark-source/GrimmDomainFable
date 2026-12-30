@@ -32,10 +32,21 @@ export function projected(name: string, metres: number): THREE.MeshLambertMateri
 }
 
 /** Leaf cards: cut out, lit by the round mass they belong to, stirred by wind. */
+/** Where the hero is, in camera space, so leaves in front of her thin out. */
+export const heroView = { value: new THREE.Vector3(0, 0, -1e4) };
 export function foliage(name: string, time: { value: number }, sway: number, glow = 0): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ map: texture(name, false), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide });
   m.onBeforeCompile = (s) => {
     s.uniforms.uTime = time;
+    s.uniforms.heroView = heroView;
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 heroView;')
+      .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+        vec3 eye = -vViewPosition;
+        if (length(eye) < length(heroView) - 1.4) {
+          float off = length(cross(normalize(eye), heroView));
+          float keep = smoothstep(1.5, 3.4, off);
+          if (keep < fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584))))) discard;
+        }`);
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         #ifdef USE_INSTANCING

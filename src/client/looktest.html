@@ -10,18 +10,57 @@
       canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
       #vignette { position: fixed; inset: 0; pointer-events: none;
         background: radial-gradient(ellipse at 50% 48%, transparent 48%, rgba(3, 7, 14, 0.72) 100%); }
-      @media (max-width: 760px) { #keys { bottom: 32px !important; } }
-      #keys { position: fixed; left: 12px; bottom: 10px; pointer-events: none; color: #b9c6c4;
-        font: 13px/1 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
-      #fps { position: fixed; right: 12px; bottom: 10px; pointer-events: none; color: #b9c6c4;
-        font: 13px/1 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
+      #fps { position: fixed; right: 12px; top: 10px; pointer-events: none; color: #9fb0b0;
+        font: 12px/1 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
+      #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0;
+        background: radial-gradient(ellipse at 50% 50%, transparent 45%, rgba(170, 18, 10, 0.75) 100%); }
+      /* Watcher's eye: opens as you are noticed */
+      #eye { position: fixed; top: 14px; left: 50%; width: 92px; height: 52px; transform: translateX(-50%); pointer-events: none; }
+      #eye svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 2px 5px #000); }
+      #lids { transform: scaleY(var(--open, 0.12)); transform-origin: 50px 28px; transition: transform 0.12s; fill: #2b3a3c; stroke: #a9b8ae; stroke-width: 3; }
+      #pupil { transform: scaleY(var(--open, 0.12)); transform-origin: 50px 28px; transition: transform 0.12s; fill: #cfdccb; }
+      [data-mood='noticed'] #lids { stroke: #ffd84a; fill: #4a3a10; } [data-mood='noticed'] #pupil { fill: #ffd84a; }
+      [data-mood='hunted'] #lids { stroke: #ff5a34; fill: #4e0f08; } [data-mood='hunted'] #pupil { fill: #ff7a3c; }
+      [data-mood='searching'] #lids { stroke: #ff9f45; fill: #41230b; } [data-mood='searching'] #pupil { fill: #ffb45e; }
+      [data-mood='hunted'] #eye { animation: throb 0.72s infinite; }
+      @keyframes throb { 50% { transform: translateX(-50%) scale(1.1); } }
+      #foes { position: absolute; top: 100%; left: 0; right: 0; text-align: center; color: #ffb09a; font: bold 20px/1.1 Georgia, serif; text-shadow: 0 1px 4px #000; }
+      #edge { position: fixed; left: -23px; top: -23px; width: 46px; height: 46px; display: none; pointer-events: none; }
+      /* Carved bar: health, burst, dodge */
+      #bar { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+        border: 3px solid #6a5334; border-radius: 9px; background: linear-gradient(#3d2f22, #211811);
+        box-shadow: 0 0 0 2px #15100b, inset 0 2px 0 rgba(255, 226, 170, 0.22), 0 6px 18px rgba(0, 0, 0, 0.6); }
+      #health { position: relative; width: min(250px, 42vw); height: 28px; border: 2px solid #100b07; border-radius: 5px; background: #2a0f0c; overflow: hidden; }
+      #hp { position: absolute; inset: 0; transform-origin: 0 50%; background: linear-gradient(#e8604a, #a81f18 55%, #7d120f); transition: transform 0.12s; }
+      #hpText { position: absolute; inset: 0; display: grid; place-items: center; color: #fff1dc; font: bold 15px/1 Georgia, serif; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
+      .slot { position: relative; width: 50px; height: 50px; padding: 0; border: 2px solid #8c6f42; border-radius: 6px; background: radial-gradient(#4b3a2a, #1a120c); overflow: hidden; cursor: pointer; }
+      .slot:focus-visible { outline: 3px solid #ffe39a; }
+      .slot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+      .slot::after { content: ''; position: absolute; inset: 0; background: conic-gradient(rgba(5, 6, 10, 0.78) calc(var(--wait, 0) * 360deg), transparent 0); transform: scaleX(-1); }
+      .slot b { position: absolute; left: 3px; top: 1px; z-index: 1; color: #ffe9b0; font: bold 14px/1.1 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+      #keys { position: fixed; left: 12px; bottom: 12px; pointer-events: none; color: #a9b8b4; max-width: calc(50vw - 240px);
+        font: 13px/1.45 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
+      @media (max-width: 1000px) { #keys { display: none; } }
+      #over { position: fixed; inset: 0; display: none; place-items: center; align-content: center; gap: 14px; border: 0; background: rgba(12, 2, 2, 0.55); color: #ffd9c8; cursor: pointer; }
+      #over strong { font: bold 58px/1 Georgia, serif; color: #e2432c; text-shadow: 0 3px 14px #000; } #over span { font: 20px/1 Georgia, serif; }
+      [data-mood='dead'] #over { display: grid; }
+      @media (prefers-reduced-motion: reduce) { #eye { animation: none !important; } }
     </style>
   </head>
   <body>
     <canvas id="view" aria-label="A moonlit forest clearing with a campfire and ruins"></canvas>
     <div id="vignette"></div>
-    <div id="keys">Click: walk · Right-click or T: throw · Drag: turn · Wheel: zoom</div>
+    <div id="hurt"></div>
+    <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div></div>
+    <div id="edge"><svg viewBox="-20 -20 40 40" width="46" height="46"><path d="M16 0 L-10 -13 L-4 0 L-10 13Z" fill="currentColor" stroke="#140808" stroke-width="3" stroke-linejoin="round"/></svg></div>
+    <div id="bar">
+      <div id="health"><div id="hp"></div><div id="hpText"></div></div>
+      <button class="slot" id="burst" aria-label="Throw a burst vial"><img src="/art/items/firepot.svg" alt=""><b>T</b></button>
+      <button class="slot" id="dodge" aria-label="Dodge"><img src="/art/player-hud/evade.webp" alt=""><b>Q</b></button>
+    </div>
+    <div id="keys">WASD or click: move<br>Right-click or T: burst vial<br>Q: dodge · M: mute<br>Drag: turn · Wheel: zoom</div>
     <div id="fps"></div>
+    <button id="over"><strong>Slain</strong><span>R: rise again</span></button>
     <script type="module" src="./looktest/main.ts"></script>
   </body>
 </html>
