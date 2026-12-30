@@ -1,0 +1,456 @@
+/**
+ * Dark Wood look test. One moonlit clearing, no gameplay, no server.
+ * Purpose: judge whether painted textures, crooked shapes and night lighting
+ * reach the classic RTS look before any system is built on them.
+ * Open /looktest.html on the dev server.
+ */
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { flame, foliage, ground, mist, painted, projected, texture } from './materials.ts';
+import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
+
+const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.15;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070f16);
+scene.fog = new THREE.Fog(0x0b1a24, 34, 66);
+const time = { value: 0 };
+const r = rng(41);
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+const FIRE = V(-1.6, 0, 1.6);
+
+// ---- Ground -----------------------------------------------------------
+const PATH = new THREE.CatmullRomCurve3([V(-17, 0, 17), V(-9, 0, 9), V(-3.5, 0, 5), V(2, 0, 2.4), V(5, 0, -3.5), V(8.6, 0, -8), V(15, 0, -17)]).getPoints(90);
+const pathDistance = (x: number, z: number) => Math.min(...PATH.map((p) => Math.hypot(p.x - x, p.z - z)));
+const RUIN = V(7.4, 0, -6.2);
+function heightAt(x: number, z: number): number {
+  const d = Math.hypot(x, z);
+  return noise3(x * 0.16, 0, z * 0.16) * 0.55 + noise3(x * 0.5, 3, z * 0.5) * 0.14 + smooth(9, 22, d) * 1.9 * (1 - smooth(4, 1.5, pathDistance(x, z)));
+}
+interface Spot { x: number; z: number; s: number }
+const trunks: Spot[] = [];
+
+function buildGround(): void {
+  const size = 72, n = 220;
+  const g = new THREE.PlaneGeometry(size, size, n, n).rotateX(-Math.PI / 2);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const mixer = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    pos.setY(i, heightAt(x, z));
+    const wob = noise3(x * 0.6, 7, z * 0.6) * 0.9 + noise3(x * 1.9, 4, z * 1.9) * 0.35;
+    const camp = 1 - smooth(2.2, 4.6, Math.hypot(x - FIRE.x, (z - FIRE.z) * 1.15) + wob);
+    mixer[i * 3] = Math.max(1 - smooth(0.7, 2.1, pathDistance(x, z) + wob), camp);
+    const under = trunks.reduce((m, t) => Math.max(m, 1 - smooth(1.5 * t.s, 4.4 * t.s, Math.hypot(t.x - x, t.z - z))), 0);
+    mixer[i * 3 + 1] = Math.min(0.9, under * 0.62 + smooth(0.25, 0.7, noise3(x * 0.22 + 5, 1, z * 0.22)) * 0.5);
+    mixer[i * 3 + 2] = (1 - smooth(2.2, 4.4, Math.hypot(x - RUIN.x, z - RUIN.z) + wob)) * 0.95;
+  }
+  g.setAttribute('mixer', new THREE.BufferAttribute(mixer, 3));
+  g.computeVertexNormals();
+  paint(g, (p) => {
+    // Painted-in shade where trunks meet the floor.
+    let k = 1;
+    for (const t of trunks) k *= 0.42 + 0.58 * smooth(0.5 * t.s, 3 * t.s, Math.hypot(t.x - p.x, t.z - p.z));
+    k *= 0.9 + 0.2 * noise3(p.x * 0.35, 2, p.z * 0.35);
+    return new THREE.Color(0.35 + 0.65 * k, 0.4 + 0.6 * k, 0.5 + 0.5 * k).multiplyScalar(0.35 + 0.65 * k);
+  });
+  const mesh = new THREE.Mesh(g, ground());
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
+// ---- Trees ------------------------------------------------------------
+const bark = painted('bark');
+const greenLeaves = foliage('foliage', time, 0.05, 0.1), rustLeaves = foliage('foliage_rust', time, 0.05, 0.06);
+function solid(g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0, turn = 0): THREE.Mesh {
+  const mesh = new THREE.Mesh(g, m);
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = turn;
+  mesh.castShadow = mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+function plant(shape: TreeShape, spots: Spot[], leaves: THREE.Material): void {
+  const place = (g: THREE.BufferGeometry, m: THREE.Material, receive = true) => {
+    const mesh = new THREE.InstancedMesh(g, m, spots.length);
+    const o = new THREE.Object3D();
+    spots.forEach((s, i) => {
+      o.position.set(s.x, heightAt(s.x, s.z) - 0.1, s.z);
+      o.rotation.y = (s.x * 12.9 + s.z * 7.7) % 6.28;
+      o.scale.setScalar(s.s);
+      o.updateMatrix();
+      mesh.setMatrixAt(i, o.matrix);
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = receive;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  };
+  place(shape.wood, bark);
+  if (shape.crown) place(shape.crown, leaves, false);
+}
+function buildForest(): void {
+  const shapes = [
+    tree(3, { height: 9.5, girth: 0.62, crook: 0.7, branches: 6, crown: 2.1 }),
+    tree(11, { height: 8.4, girth: 0.72, crook: 0.95, branches: 5, crown: 2.3 }),
+    tree(27, { height: 10.5, girth: 0.58, crook: 0.6, branches: 7, crown: 1.9 }),
+    tree(35, { height: 8, girth: 0.6, crook: 1.05, branches: 5, crown: 2 }),
+    tree(52, { height: 8.6, girth: 0.6, crook: 1.1, branches: 9, crown: 0, bare: true }),
+  ];
+  const groups: Spot[][] = shapes.map(() => []);
+  for (let tries = 0, placed = 0; tries < 4000 && placed < 115; tries += 1) {
+    const x = between(r, -33, 33), z = between(r, -34, 24);
+    const oval = Math.hypot(x / 1.35, z < 0 ? z / 0.95 : z / 1.02);
+    if (oval < 8.6 || pathDistance(x, z) < 2.9 || Math.hypot(x - RUIN.x, z - RUIN.z) < 5 || Math.hypot(x + 11, z + 5) < 5) continue;
+    // Keep the view of the camp open towards the camera.
+    if (z > 6.5 && Math.abs(x) < 9 && z < 20) continue;
+    if (trunks.some((t) => Math.hypot(t.x - x, t.z - z) < (oval < 16 ? 2.9 : 3.5))) continue;
+    const spot = { x, z, s: between(r, 0.8, 1.15) };
+    trunks.push(spot);
+    const near = oval < 14 && r() < 0.24;
+    groups[near ? 4 : Math.floor(r() * 4)]!.push(spot);
+    placed += 1;
+  }
+  shapes.forEach((s, i) => { if (groups[i]!.length) plant(s, groups[i]!, i === 3 ? rustLeaves : greenLeaves); });
+  // The witch-oak: one huge old tree holding the west side of the clearing.
+  const oak = { x: -10.6, z: -4.6, s: 1 };
+  trunks.push({ ...oak, s: 2.1 });
+  plant(tree(77, { height: 12, girth: 1.45, crook: 1.25, branches: 12, crown: 0, bare: true }), [oak], greenLeaves);
+}
+
+// ---- Ruin ---------------------------------------------------------------
+function buildRuin(): void {
+  const stone = projected('stone', 2.6);
+  const s = rng(9);
+  const parts: THREE.BufferGeometry[] = [];
+  const put = (g: THREE.BufferGeometry, x: number, y: number, z: number, yaw = 0, roll = 0, tilt = 0) => {
+    g.rotateX(tilt).rotateZ(roll).rotateY(yaw).translate(x, y, z);
+    parts.push(g);
+  };
+  const jit = (a: number) => between(s, -a, a);
+  // Two piers and a broken arch.
+  for (const side of [-1, 1]) {
+    put(block(s, 1.75, 0.5, 1.75), side * 2, 0.15, 0, jit(0.08));
+    const tall = side < 0 ? 6 : 5;
+    for (let i = 0; i < tall; i += 1) put(block(s, 1.24 + jit(0.08), 0.62, 1.2 + jit(0.08)), side * 2 + jit(0.05), 0.7 + i * 0.6, jit(0.05), jit(0.1));
+    put(block(s, 1.65, 0.36, 1.6), side * 2, 0.62 + tall * 0.6, 0, jit(0.06));
+  }
+  for (let i = 0; i <= 8; i += 1) {
+    if (i === 6 || i === 7) continue;
+    const a = Math.PI - (i / 8) * Math.PI;
+    const drop = i > 5 ? -0.6 : 0;
+    put(block(s, 0.92, 1.0, 1.05), Math.cos(a) * 2, 4.45 + drop + Math.sin(a) * 1.75, 0, 0, a - Math.PI / 2 + jit(0.05));
+  }
+  // Tumbled walls either side.
+  const wall = (x0: number, z0: number, dx: number, dz: number, heights: number[]) => {
+    const yaw = Math.atan2(-dz, dx);
+    heights.forEach((h, i) => {
+      for (let k = 0; k < h; k += 1) {
+        const off = i * 1.12 + (k % 2 ? 0.45 : 0);
+        put(block(s, 1.16 + jit(0.12), 0.58, 0.86 + jit(0.08)), x0 + dx * off, 0.25 + k * 0.55, z0 + dz * off, yaw + jit(0.09), jit(0.03));
+      }
+    });
+  };
+  wall(-3.6, 0, -0.94, 0.34, [4, 4, 3, 2, 1]);
+  wall(3.6, 0, 0.8, 0.6, [4, 3, 3, 1, 1]);
+  // Fallen stones.
+  for (const [x, z, w] of [[0.7, 1.9, 0.95], [1.8, 2.7, 0.8], [-0.5, 3.1, 0.7], [3, 3.2, 0.9], [-3.4, 2.4, 0.75], [1.1, -1.8, 0.9]] as const) {
+    put(block(s, w * 1.25, w * 0.8, w), x, w * 0.26, z, jit(3), jit(0.35), jit(0.3));
+  }
+  const g = merge(parts);
+  const mesh = solid(g, stone, RUIN.x, heightAt(RUIN.x, RUIN.z) - 0.05, RUIN.z, -0.42);
+  mesh.updateMatrixWorld();
+  // Old gravestones leaning by the wall.
+  const graves: THREE.BufferGeometry[] = [];
+  for (const [x, z, h, lean] of [[2.4, -8.6, 1.35, 0.16], [0.6, -9.4, 1.1, -0.22], [-1.4, -8.9, 1.5, 0.08], [-3.2, -9.8, 1.0, 0.3]] as const) {
+    const slab = block(s, 0.95, h, 0.34);
+    const top = slab.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < top.count; i += 1) { // round the shoulders
+      const y = top.getY(i), edge = Math.abs(top.getX(i)) / 0.48;
+      if (y > h * 0.2) top.setY(i, y - edge * edge * 0.3 * smooth(h * 0.2, h * 0.5, y));
+    }
+    slab.rotateX(-0.12).rotateZ(lean).rotateY(jit(0.3) + 0.15).translate(x, heightAt(x, z) + h * 0.38, z);
+    graves.push(slab);
+  }
+  solid(merge(graves), stone);
+}
+
+// ---- Rocks, plants --------------------------------------------------------
+function buildRocks(): void {
+  const mat = projected('stone', 5.2);
+  const s = rng(5);
+  for (const [x, z, w] of [[-6.6, -8.4, 1.7], [-5, -9.2, 1.05], [11.6, 1.6, 1.8], [10.4, 3.2, 1], [12.6, 3.6, 1.2], [-13, 4.6, 1.5], [-11.8, 5.9, 0.85], [4.4, 7.4, 0.9], [5.5, 8, 0.6], [-7.2, 2, 0.55], [2.6, -5.4, 0.5]] as const) {
+    solid(rock(Math.floor(s() * 999), V(w * between(s, 0.95, 1.2), w * between(s, 0.75, 1), w)), mat, x, heightAt(x, z) + w * 0.24, z, s() * 6);
+  }
+  const ring: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 11; i += 1) {
+    const a = (i / 11) * 6.28;
+    ring.push(rock(i + 60, V(0.27, 0.22, 0.24)).rotateY(a * 2).translate(Math.cos(a) * 0.98, 0.06, Math.sin(a) * 0.98));
+  }
+  solid(merge(ring), projected('stone', 1.6), FIRE.x, heightAt(FIRE.x, FIRE.z), FIRE.z);
+}
+function buildPlants(): void {
+  const s = rng(88);
+  const cross = (w: number, h: number, n: number) => {
+    const cards: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const g = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).rotateX(-0.28).rotateY((i / n) * 6.28 + 0.4).toNonIndexed();
+      const nor = g.getAttribute('normal') as THREE.BufferAttribute;
+      for (let k = 0; k < nor.count; k += 1) nor.setXYZ(k, 0, 1, 0);
+      paint(g, (p) => new THREE.Color(0.34, 0.4, 0.5).lerp(new THREE.Color(1.1, 1.08, 0.95), smooth(0, h, p.y)));
+      cards.push(g);
+    }
+    return merge(cards);
+  };
+  const scatter = (g: THREE.BufferGeometry, m: THREE.Material, count: number, ok: (x: number, z: number) => boolean, lo: number, hi: number) => {
+    const mesh = new THREE.InstancedMesh(g, m, count);
+    const o = new THREE.Object3D();
+    let i = 0;
+    for (let t = 0; t < 40000 && i < count; t += 1) {
+      const x = between(s, -24, 24), z = between(s, -22, 15);
+      if (!ok(x, z)) continue;
+      o.position.set(x, heightAt(x, z) - 0.12, z);
+      o.rotation.set(0, s() * 6.28, 0);
+      o.scale.setScalar(between(s, lo, hi));
+      o.updateMatrix();
+      mesh.setMatrixAt(i, o.matrix);
+      i += 1;
+    }
+    mesh.count = i;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  };
+  const clear = (x: number, z: number) => pathDistance(x, z) > 1.5 && Math.hypot(x - FIRE.x, z - FIRE.z) > 4 && Math.hypot(x - RUIN.x, z - RUIN.z) > 2.4;
+  const nearTree = (x: number, z: number) => trunks.some((t) => { const d = Math.hypot(t.x - x, t.z - z); return d > 1.1 * t.s && d < 2.8 * t.s; });
+  scatter(cross(1.2, 0.8, 3), foliage('tuft', time, 0.05, 0.16), 620, (x, z) => clear(x, z) && noise3(x * 0.4, 5, z * 0.4) > -0.15, 0.55, 1.15);
+  scatter(cross(1.7, 1.25, 4), foliage('fern', time, 0.04, 0.14), 240, (x, z) => clear(x, z) && nearTree(x, z), 0.65, 1.25);
+  // Glowing mushrooms: small cold lights that lead the eye into the dark.
+  const cap = new THREE.LatheGeometry([[0.05, 0.13], [0.2, 0.11], [0.27, 0.1], [0.25, 0.17], [0.19, 0.26], [0.1, 0.31], [0, 0.32]].map(([a, b]) => new THREE.Vector2(a, b)), 12);
+  const stem = new THREE.CylinderGeometry(0.035, 0.055, 0.2, 7).translate(0, 0.06, 0);
+  const capMat = new THREE.MeshLambertMaterial({ color: 0x3f9fb0, emissive: 0x0f8f9c, emissiveIntensity: 0.14 });
+  const stemMat = new THREE.MeshLambertMaterial({ color: 0xb8c9b8, emissive: 0x2a6a70, emissiveIntensity: 0.6 });
+  for (const [cx, cz] of [[-8.3, -2.2], [-12.4, -1.6], [3.4, -8.8], [12.8, -1.2], [-5.6, 9.4], [9.4, 6.4]] as const) {
+    for (let i = 0; i < 6; i += 1) {
+      const x = cx + between(s, -1.1, 1.1), z = cz + between(s, -0.8, 0.8), k = between(s, 0.45, 1.05);
+      for (const [g, m] of [[cap, capMat], [stem, stemMat]] as const) solid(g, m, x, heightAt(x, z), z).scale.setScalar(k);
+    }
+    const glow = new THREE.PointLight(0x35d6de, 1.5, 5, 1.6);
+    glow.position.set(cx, heightAt(cx, cz) + 1.1, cz);
+    scene.add(glow);
+  }
+}
+
+// ---- Camp: signs that somebody was here a minute ago --------------------------
+const DARK = new THREE.Color(0.35, 0.34, 0.4), LIT = new THREE.Color(1.15, 1.08, 1);
+function buildCamp(): void {
+  const wood = painted('wood');
+  const at = (x: number, z: number) => heightAt(x, z);
+  const shade = (p: THREE.Vector3, n: THREE.Vector3) => DARK.clone().lerp(LIT, smooth(-0.6, 0.8, n.y + p.y * 0.1));
+  const log = (a: THREE.Vector3, b: THREE.Vector3, w: number) => limb([a, a.clone().lerp(b, 0.5).add(V(0, 0.03, 0.04)), b], () => w, { sides: 9, ridge: 0.06, texture: 1.1, shade });
+  const y = at(FIRE.x, FIRE.z);
+  const sticks: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 6; i += 1) { const a = i * 1.05; sticks.push(log(V(Math.cos(a) * 0.72, 0.08, Math.sin(a) * 0.72), V(Math.cos(a) * 0.06, 0.62, Math.sin(a) * 0.06), 0.095)); }
+  solid(merge(sticks), bark, FIRE.x, y, FIRE.z);
+  // Log seats.
+  solid(merge([log(V(-1.1, 0.3, 0), V(1.1, 0.3, 0), 0.32)]), bark, FIRE.x - 0.4, at(FIRE.x, FIRE.z + 2.5), FIRE.z + 2.5, 0.14);
+  solid(merge([log(V(-1, 0.28, 0), V(1, 0.28, 0), 0.3)]), bark, FIRE.x + 2.5, at(FIRE.x + 2.5, FIRE.z), FIRE.z - 0.2, 1.45);
+  // Cooking pot pulled off the heat.
+  const pot = new THREE.LatheGeometry([[0, 0], [0.26, 0.03], [0.4, 0.2], [0.42, 0.38], [0.34, 0.52], [0.4, 0.57], [0.33, 0.58], [0.3, 0.46], [0, 0.44]].map(([a, b]) => new THREE.Vector2(a, b)), 18);
+  solid(pot, new THREE.MeshPhongMaterial({ color: 0x3b3f49, specular: 0x6f7f96, shininess: 22 }), FIRE.x + 1.15, y + 0.1, FIRE.z + 0.95);
+
+  // Patched canvas lean-to.
+  const tent = new THREE.Group();
+  const cloth = new THREE.PlaneGeometry(3.9, 3.4, 26, 20);
+  const cp = cloth.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < cp.count; i += 1) {
+    const u = cp.getX(i) / 1.95, v = cp.getY(i) / 1.7 * 0.5 + 0.5; // v: 0 ground .. 1 ridge
+    const sag = Math.sin((u * 0.5 + 0.5) * Math.PI) * 0.3 * v + Math.abs(Math.sin(u * 7)) * 0.07 * (1 - v);
+    cp.setXYZ(i, cp.getX(i) * (1 + 0.12 * (1 - v)), v * 2.35 - sag, -(1 - v) * 2.2 + noise3(u * 2, v * 2, 1) * 0.12);
+  }
+  cloth.computeVertexNormals();
+  paint(cloth, (p, n) => new THREE.Color(1.5, 0.62, 0.6).lerp(new THREE.Color(4.4, 2.3, 1.7), smooth(0, 2.4, p.y)).multiplyScalar(0.78 + 0.35 * Math.abs(n.z) + noise3(p.x * 3, p.y * 3, 2) * 0.16));
+  const canvasMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, map: clothTexture() });
+  const sheet = new THREE.Mesh(cloth, canvasMat);
+  sheet.castShadow = sheet.receiveShadow = true;
+  const frame = new THREE.Mesh(merge([log(V(-1.85, 0, 0.1), V(-1.72, 2.75, 0), 0.08), log(V(1.85, 0, 0.1), V(1.7, 2.7, 0), 0.08), log(V(-2.2, 2.38, 0), V(2.2, 2.36, 0), 0.075)]), bark);
+  frame.castShadow = true;
+  tent.add(sheet, frame);
+  tent.position.set(-4.7, at(-4.7, -2.2), -2.2);
+  tent.rotation.y = 1.95;
+  scene.add(tent);
+  const roll = part(new THREE.CapsuleGeometry(0.24, 1.3, 6, 12).rotateZ(1.57).scale(1, 0.8, 1), new THREE.Color(0.08, 0.07, 0.12), new THREE.Color(0.3, 0.13, 0.13));
+  solid(roll, new THREE.MeshLambertMaterial({ vertexColors: true }), -4.5, at(-4.5, -2) + 0.2, -2.0, 1.95);
+
+    // Crates, a barrel, a chopping stump.
+  const crate = (w: number, h: number) => {
+    const p: THREE.BufferGeometry[] = [part(new THREE.BoxGeometry(w, h, w), DARK, LIT)];
+    for (const e of [-1, 1]) for (const f of [-1, 1]) p.push(part(new THREE.BoxGeometry(0.13, h * 1.05, 0.13).translate((e * w) / 2, 0, (f * w) / 2), DARK, LIT.clone().multiplyScalar(1.15)));
+    for (const e of [-1, 1]) for (const v of [-1, 1]) {
+      p.push(part(new THREE.BoxGeometry(w * 1.04, 0.12, 0.08).translate(0, v * h * 0.45, (e * w) / 2), DARK, LIT));
+      p.push(part(new THREE.BoxGeometry(0.08, 0.12, w * 1.04).translate((e * w) / 2, v * h * 0.45, 0), DARK, LIT));
+    }
+    return merge(p);
+  };
+  solid(crate(0.95, 0.8), wood, -8.1, at(-8.1, 0.6) + 0.38, 0.6, 0.5);
+  solid(crate(0.7, 0.6), wood, -7.9, at(-8.1, 0.6) + 1.06, 0.55, 0.95);
+  const barrelShape = new THREE.LatheGeometry(Array.from({ length: 9 }, (_, i) => new THREE.Vector2(0.4 + Math.sin((i / 8) * Math.PI) * 0.12, (i / 8) * 1.05)), 18);
+  const buv = barrelShape.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < buv.count; i += 1) buv.setXY(i, buv.getX(i) * 2, buv.getY(i) * 0.7);
+  const lid = new THREE.CircleGeometry(0.4, 18).rotateX(-1.57).translate(0, 1.0, 0);
+  solid(merge([part(barrelShape, DARK, LIT), part(lid, LIT, LIT)]), wood, -6.95, at(-6.95, 1.15) - 0.02, 1.15);
+  const iron = new THREE.MeshPhongMaterial({ color: 0x3f4650, specular: 0x7f8fa6, shininess: 24 });
+  for (const h of [0.2, 0.82]) solid(new THREE.TorusGeometry(0.47, 0.032, 6, 24).rotateX(1.57), iron, -6.95, at(-6.95, 1.15) + h, 1.15);
+  solid(limb([V(0, -0.2, 0), V(0.02, 0.2, 0), V(0, 0.55, 0)], (t) => 0.5 - t * 0.1 + Math.exp(-t * 8) * 0.25, { sides: 14, texture: 1.2, shade }), bark, 2.9, at(2.9, 5.1), 5.1);
+  solid(part(new THREE.CircleGeometry(0.42, 18).rotateX(-1.57), new THREE.Color(1.3, 1.1, 0.85), new THREE.Color(1.3, 1.1, 0.85)), wood, 2.9, at(2.9, 5.1) + 0.56, 5.1);
+  // Axe left in the stump.
+  const axe = new THREE.Group();
+  const haft = new THREE.Mesh(merge([log(V(0, 0, 0), V(0.75, 0.75, 0), 0.045)]), bark);
+  const bladeShape = new THREE.Shape([new THREE.Vector2(-0.06, 0.14), new THREE.Vector2(0.06, 0.12), new THREE.Vector2(0.14, -0.3), new THREE.Vector2(-0.2, -0.26)]);
+  const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(bladeShape, { depth: 0.07, bevelSize: 0.015, bevelThickness: 0.015 }), iron);
+  haft.castShadow = blade.castShadow = true;
+  axe.add(haft, blade);
+  axe.position.set(2.85, at(2.9, 5.1) + 0.72, 5.1);
+  axe.rotation.y = 0.7;
+  scene.add(axe);
+
+  // Lantern on a crooked post where the path leaves for the ruin.
+  const lx = 4.1, lz = 0.4, ly = at(lx, lz);
+  solid(merge([limb([V(0, -0.3, 0), V(0.1, 1.1, 0.05), V(-0.08, 2.2, 0), V(0.12, 3, 0)], (t) => 0.13 * (1 - t * 0.4), { sides: 8, texture: 1, shade }), limb([V(0.05, 2.7, 0), V(-0.4, 2.98, 0), V(-0.82, 2.82, 0)], (t) => 0.075 * (1 - t * 0.4), { sides: 6, texture: 1, shade })]), bark, lx, ly, lz);
+  const pane = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.75, 0.5) });
+  const lamp = solid(new THREE.CylinderGeometry(0.13, 0.16, 0.32, 6), pane, lx - 0.82, ly + 2.35, lz);
+  lamp.castShadow = false;
+  solid(new THREE.ConeGeometry(0.25, 0.2, 6), iron, lx - 0.82, ly + 2.6, lz).castShadow = false;
+  solid(new THREE.CylinderGeometry(0.2, 0.17, 0.07, 6), iron, lx - 0.82, ly + 2.17, lz).castShadow = false;
+  const glow = new THREE.PointLight(0xffb765, 15, 8, 1.8);
+  glow.position.set(lx - 0.82, ly + 2.3, lz + 0.1);
+  scene.add(glow);
+  flickers.push({ light: glow, base: 15, speed: 5 });
+}
+function clothTexture(): THREE.Texture {
+  const t = texture('dirt');
+  t.repeat.set(1.4, 1.2);
+  return t;
+}
+
+// ---- Light, fire, air ------------------------------------------------------------
+const flickers: { light: THREE.PointLight; base: number; speed: number }[] = [];
+const embers: THREE.Points[] = [];
+function buildLight(): void {
+  scene.add(new THREE.HemisphereLight(0x86b4d6, 0x34504a, 2.3));
+  const moon = new THREE.DirectionalLight(0xb4d2ff, 4.2);
+  moon.position.set(-15, 27, -17);
+  moon.castShadow = true;
+  moon.shadow.mapSize.set(2048, 2048);
+  Object.assign(moon.shadow.camera, { left: -26, right: 26, top: 24, bottom: -24, near: 1, far: 80 });
+  moon.shadow.bias = -0.0006;
+  moon.shadow.normalBias = 0.05;
+  scene.add(moon);
+  const y = heightAt(FIRE.x, FIRE.z);
+  const fire = new THREE.PointLight(0xff9d52, 46, 16, 1.6);
+  fire.position.set(FIRE.x, y + 1.35, FIRE.z + 0.1);
+  fire.castShadow = true;
+  fire.shadow.mapSize.set(512, 512);
+  fire.shadow.bias = -0.004;
+  fire.shadow.normalBias = 0.06;
+  fire.shadow.camera.near = 0.75;
+  scene.add(fire);
+  flickers.push({ light: fire, base: 46, speed: 8 });
+  const f = flame(time, 2.1, 2.7);
+  f.position.set(FIRE.x, y + 1.3, FIRE.z);
+  f.renderOrder = 5;
+  scene.add(f);
+  const smokeCloud = mist(time, 2.6, 6, 0x6d7f8c, 0.3, 0.3);
+  smokeCloud.position.set(FIRE.x + 0.2, y + 5, FIRE.z);
+  smokeCloud.renderOrder = 6;
+  scene.add(smokeCloud);
+  for (const [x, z, w] of [[-13, -9, 13], [2, -13, 15], [13, -8, 12], [14, 6, 11], [-14, 8, 11]] as const) {
+    const m = mist(time, w, w * 0.42, 0x5f8fa6, 0.36);
+    m.position.set(x, heightAt(x, z) + 1.1, z);
+    m.renderOrder = 4;
+    scene.add(m);
+  }
+  const spot = document.createElement('canvas');
+  spot.width = spot.height = 32;
+  const pen = spot.getContext('2d')!;
+  const fade = pen.createRadialGradient(16, 16, 0, 16, 16, 16);
+  fade.addColorStop(0, '#fff');
+  fade.addColorStop(0.35, '#aaa');
+  fade.addColorStop(1, '#000');
+  pen.fillStyle = fade;
+  pen.fillRect(0, 0, 32, 32);
+  const dot = new THREE.CanvasTexture(spot);
+  const make = (n: number, colour: number, size: number, spread: () => [number, number, number]) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: n }, spread).flat(), 3));
+    const p = new THREE.Points(g, new THREE.PointsMaterial({ map: dot, color: colour, size, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    scene.add(p);
+    return p;
+  };
+  embers.push(make(34, 0xffa04a, 0.16, () => [FIRE.x + between(r, -0.5, 0.5), y + between(r, 0.6, 5), FIRE.z + between(r, -0.4, 0.4)]));
+  make(60, 0x8de8d8, 0.2, () => { const x = between(r, -17, 17), z = between(r, -13, 9); return [x, heightAt(x, z) + between(r, 0.4, 2.6), z]; });
+}
+
+buildForest();
+buildGround();
+buildRuin();
+buildRocks();
+buildPlants();
+buildCamp();
+buildLight();
+
+// ---- Camera: the RTS angle the game already uses, closer in -------------------------
+const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
+const view = { distance: 27, yaw: 0, tilt: (56 * Math.PI) / 180, focus: V(0, 0.8, -0.6) };
+function aim(): void {
+  const flat = Math.cos(view.tilt) * view.distance;
+  camera.position.set(view.focus.x + Math.sin(view.yaw) * flat, view.focus.y + Math.sin(view.tilt) * view.distance, view.focus.z + Math.cos(view.yaw) * flat);
+  camera.lookAt(view.focus);
+}
+const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, target);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(4, 4), 0.26, 0.5, 1.0));
+composer.addPass(new OutputPass());
+function resize(): void {
+  renderer.setSize(innerWidth, innerHeight, false);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.distance = THREE.MathUtils.clamp(view.distance * (1 + e.deltaY * 0.001), 12, 34); }, { passive: false });
+canvas.addEventListener('pointerdown', (e) => canvas.setPointerCapture(e.pointerId));
+canvas.addEventListener('pointermove', (e) => { if (e.buttons) view.yaw = THREE.MathUtils.clamp(view.yaw - e.movementX * 0.004, -0.8, 0.8); });
+
+const params = new URLSearchParams(location.search);
+if (params.has('d')) view.distance = Number(params.get('d'));
+if (params.has('x')) view.focus.set(Number(params.get('x')), 0.8, Number(params.get('z') ?? 0));
+const label = document.querySelector('#fps')!;
+let frames = 0, since = performance.now();
+function draw(now: number): void {
+  time.value = now / 1000;
+  for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
+  for (const e of embers) {
+    const p = e.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i += 1) { p.setY(i, p.getY(i) + 0.012 + (i % 5) * 0.003); p.setX(i, p.getX(i) + Math.sin(time.value * 2 + i) * 0.004); if (p.getY(i) > 5.5) p.setXYZ(i, FIRE.x + Math.sin(i * 7) * 0.4, 0.7, FIRE.z + Math.cos(i * 5) * 0.4); }
+    p.needsUpdate = true;
+  }
+  aim();
+  composer.render();
+  frames += 1;
+  if (now - since > 1000) { label.textContent = `${Math.round((frames * 1000) / (now - since))} fps`; frames = 0; since = now; }
+  document.body.dataset.frames = String(Number(document.body.dataset.frames ?? 0) + 1);
+  requestAnimationFrame(draw);
+}
+THREE.DefaultLoadingManager.onLoad = () => requestAnimationFrame(draw);

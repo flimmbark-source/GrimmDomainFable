@@ -9,6 +9,8 @@ export default defineConfig({
   build: {
     outDir: '../../dist/client',
     emptyOutDir: true,
+    // looktest.html is the Dark Wood art test: no gameplay, no server.
+    rollupOptions: { input: ['src/client/index.html', 'src/client/looktest.html'] },
     chunkSizeWarningLimit: 900,
   },
 });
