@@ -18,6 +18,17 @@ export function createFx(scene: THREE.Scene, heightAt: (x: number, z: number) =>
   const moteMesh = pool(MOTES, new THREE.OctahedronGeometry(0.1), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 1.9, 1.5) }));
   const warnMesh = pool(WARNS, new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3a1c, transparent: true, opacity: 0.34, depthWrite: false }));
   warnMesh.renderOrder = 3;
+  // Lanes: where an arrow or a leaping Hound is about to go. Each follows the ground.
+  const LANES = 8, STEPS = 12;
+  const laneShape = new THREE.BufferGeometry(), lanePos = new THREE.BufferAttribute(new Float32Array(LANES * (STEPS + 1) * 6), 3), laneShade = new THREE.BufferAttribute(new Float32Array(LANES * (STEPS + 1) * 8), 4);
+  laneShape.setAttribute('position', lanePos);
+  laneShape.setAttribute('color', laneShade);
+  laneShape.setIndex(Array.from({ length: LANES * STEPS }, (_, i) => { const k = (Math.floor(i / STEPS) * (STEPS + 1) + (i % STEPS)) * 2; return [k, k + 1, k + 2, k + 1, k + 3, k + 2]; }).flat());
+  const laneMesh = new THREE.Mesh(laneShape, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  laneMesh.frustumCulled = false;
+  laneMesh.renderOrder = 3;
+  scene.add(laneMesh);
+  let lanes = 0;
   const make = (n: number): Bit[] => Array.from({ length: n }, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, size: 1, live: false }));
   const shards = make(SHARDS), motes = make(MOTES);
   let nextShard = 0, nextMote = 0, warns = 0, collected = 0;
@@ -58,6 +69,17 @@ export function createFx(scene: THREE.Scene, heightAt: (x: number, z: number) =>
       warnMesh.setMatrixAt(warns, m.compose(at.set(x, heightAt(x, z) + 0.12, z), q.identity(), size.setScalar(radius * (0.35 + 0.65 * Math.min(1, u)))));
       warns += 1;
     },
+    /** A strip along the ground. It fills from the attacker outwards, and is full as he lets go. */
+    lane(x: number, z: number, yaw: number, length: number, width: number, u: number, locked: boolean): void {
+      if (lanes >= LANES) return;
+      const dx = Math.sin(yaw), dz = Math.cos(yaw);
+      for (let i = 0; i <= STEPS; i += 1) for (const k of [0, 1]) {
+        const d = (i / STEPS) * length, w = (k - 0.5) * width, px = x + dx * d + dz * w, pz = z + dz * d - dx * w, n = (lanes * (STEPS + 1) + i) * 2 + k;
+        lanePos.setXYZ(n, px, heightAt(px, pz) + 0.13, pz);
+        laneShade.setXYZW(n, 1, locked ? 0.75 : 0.16, locked ? 0.4 : 0.06, locked ? 0.75 : i / STEPS <= u ? 0.5 : 0.16);
+      }
+      lanes += 1;
+    },
     /** Returns how many motes reached her this frame. */
     update(dt: number, target: THREE.Vector3): number {
       let got = 0;
@@ -95,6 +117,9 @@ export function createFx(scene: THREE.Scene, heightAt: (x: number, z: number) =>
       flash.visible = flash.material.opacity > 0;
       for (let i = warns; i < WARNS; i += 1) warnMesh.setMatrixAt(i, m.makeScale(0, 0, 0));
       warns = 0;
+      for (let n = lanes * (STEPS + 1) * 2; n < LANES * (STEPS + 1) * 2; n += 1) lanePos.setXYZ(n, 0, -50, 0);
+      lanes = 0;
+      lanePos.needsUpdate = laneShade.needsUpdate = true;
       shardMesh.instanceMatrix.needsUpdate = moteMesh.instanceMatrix.needsUpdate = warnMesh.instanceMatrix.needsUpdate = true;
       return got;
     },

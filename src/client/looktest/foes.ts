@@ -1,5 +1,6 @@
 /**
- * The hunting pack for the look test: Scout, Thrall and Brute. Built like the
+ * The hunting pack for the look test. Each type has its own outline and its own
+ * job: see KINDS in ambush.ts. Built like the
  * Alchemist, as painted parts on bones, but each type is made once and copied,
  * and every enemy draws with just two materials.
  */
@@ -10,7 +11,8 @@ import { bakeCharacter } from './bake.ts';
 import { texture } from './materials.ts';
 import { merge, smooth } from './shapes.ts';
 
-export type FoeKind = 'scout' | 'thrall' | 'brute';
+export const FOE_KINDS = ['scout', 'thrall', 'hound', 'archer', 'shield', 'priest', 'brute'] as const;
+export type FoeKind = (typeof FOE_KINDS)[number];
 export type FoeAct = 'move' | 'attack' | 'horn' | 'stagger' | 'dead';
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const NAMES = ['body', 'torso', 'head', 'legL', 'legR', 'armL', 'armR', 'elbowL', 'elbowR', 'prop'] as const;
@@ -125,23 +127,95 @@ function buildBrute(): THREE.Group {
   return r.root;
 }
 
+/** Low, long and spined: the only thing here on four legs. The arms are its forelegs. */
+function buildHound(): THREE.Group {
+  const r = rig({ hip: 0.56, stance: 0.16, torso: 0.08, neck: [0.14, 0.56], shoulder: [0.17, -0.04], elbow: 0.28 });
+  const fur = 0x6a6562, bone = 0xd8ccac;
+  for (const n of ['legL', 'legR'] as const) { r.bones[n].position.z = -0.4; r.add(n, dye(tube([V(0, 0.05, 0), V(0, -0.18, 0.1), V(0, -0.34, -0.07), V(0, -0.52, 0)], 0.11, 0.045), fur), dye(ball(0, -0.52, 0.05, 0.065, 0.045, 0.1), fur)); }
+  for (const n of ['armL', 'armR'] as const) r.bones[n].position.z = 0.34;
+  r.add('torso', dye(ball(0, 0.02, 0.24, 0.25, 0.28, 0.36), fur, 1.1), dye(ball(0, 0, -0.24, 0.19, 0.2, 0.36), fur), dye(tube([V(0, 0.06, -0.52), V(0, 0.2, -0.78), V(0, 0.46, -0.92)], 0.07, 0.015), fur, 1.2),
+    ...[0.42, 0.24, 0.04, -0.16, -0.36].map((z, i) => dye(new THREE.ConeGeometry(0.06, 0.34 - i * 0.04, 5).rotateX(-0.55).translate(0, 0.33 - i * 0.035, z), bone)));
+  r.add('head', dye(ball(0, 0.04, 0.06, 0.17, 0.16, 0.2), fur, 1.15), dye(tube([V(0, 0.03, 0.16), V(0, 0, 0.34), V(0, -0.02, 0.46)], 0.115, 0.07), fur, 1.2), dye(tube([V(0, -0.09, 0.12), V(0, -0.14, 0.4)], 0.07, 0.045), 0x8a3a3a),
+    ...[-1, 1].flatMap((k) => [dye(new THREE.ConeGeometry(0.065, 0.26, 5).rotateX(-0.5).translate(k * 0.11, 0.22, -0.02), fur, 1.2), dye(new THREE.ConeGeometry(0.022, 0.1, 5).rotateX(3.14).translate(k * 0.05, -0.08, 0.42), bone)]));
+  for (const k of [-1, 1]) r.lit('head', ball(k * 0.09, 0.09, 0.2, 0.04, 0.028, 0.035), 0xff8a2a, 2);
+  for (const [a, e] of [['armL', 'elbowL'], ['armR', 'elbowR']] as const) {
+    r.add(a, dye(tube([V(0, 0.06, 0), V(0, -0.28, 0)], 0.105, 0.065), fur));
+    r.add(e, dye(tube([V(0, 0, 0), V(0, -0.24, 0)], 0.06, 0.045), fur), dye(ball(0, -0.27, 0.05, 0.075, 0.045, 0.11), fur));
+  }
+  return r.root;
+}
+/** Tall and thin with a bow as long as he is. */
+function buildArcher(): THREE.Group {
+  const r = rig({ hip: 0.78, stance: 0.12, torso: 0.1, neck: [0.56, 0.05], shoulder: [0.24, 0.46], elbow: 0.33 });
+  const cloth = 0x3f7a6a, skin = 0xb9b49a, leather = 0x5a4230;
+  for (const leg of ['legL', 'legR'] as const) r.add(leg, dye(tube([V(0, 0, 0), V(0, -0.38, 0.05), V(0, -0.72, 0)], 0.085, 0.055), leather), dye(ball(0, -0.72, 0.06, 0.075, 0.055, 0.15), leather));
+  r.add('torso', dye(ball(0, 0.26, 0, 0.21, 0.36, 0.16), cloth), dye(turned([[0.26, -0.3], [0.21, -0.08], [0.18, 0.1]], 12), cloth, 1.1), dye(torus(0.19, 0.03, 0, 0.02, 0), leather), dye(turned([[0.33, 0.34], [0.24, 0.48], [0.13, 0.6]], 12), cloth, 1.25),
+    // A quiver of pale feathers over the shoulder.
+    dye(tube([V(0.12, 0.1, -0.2), V(0.2, 0.62, -0.24)], 0.085), leather), ...[0, 1, 2].map((i) => dye(ball(0.14 + i * 0.05, 0.74 + (i % 2) * 0.05, -0.25, 0.03, 0.1, 0.03), 0xf0e6c8)));
+  r.add('head', dye(ball(0, 0.13, 0.03, 0.15, 0.18, 0.15), 0x1c2420), dye(ball(0, 0.16, -0.02, 0.19, 0.22, 0.19), cloth, 1.2), dye(new THREE.ConeGeometry(0.13, 0.42, 8).rotateX(-0.75).translate(0, 0.38, -0.17), cloth, 1.2), dye(ball(0, 0.08, 0.13, 0.1, 0.09, 0.08), 0x151a18));
+  for (const k of [-1, 1]) r.lit('head', ball(k * 0.055, 0.12, 0.185, 0.03, 0.02, 0.025), 0x8affc8, 1.8);
+  for (const [a, e] of [['armL', 'elbowL'], ['armR', 'elbowR']] as const) {
+    r.add(a, dye(tube([V(0, 0.03, 0), V(0, -0.33, 0)], 0.065, 0.05), cloth));
+    r.add(e, dye(tube([V(0, 0, 0), V(0, -0.3, 0)], 0.05, 0.04), skin), dye(ball(0, -0.34, 0.01, 0.06, 0.07, 0.055), skin));
+  }
+  r.add('prop', dye(tube([V(0, 0.12, -0.92), V(0, -0.02, -0.6), V(0, -0.14, 0), V(0, -0.02, 0.6), V(0, 0.12, 0.92)], 0.04), 0xb07a3c), dye(tube([V(0, 0.12, -0.9), V(0, 0.14, 0), V(0, 0.12, 0.9)], 0.01), 0xf0e6c8));
+  return r.root;
+}
+/** Half of him is shield. */
+function buildShield(): THREE.Group {
+  const r = rig({ hip: 0.5, stance: 0.19, torso: 0.12, neck: [0.6, 0.06], shoulder: [0.36, 0.46], elbow: 0.26 });
+  const iron = 0x7f8a9a, cloth = 0x74343a, dark = 0x3a3038;
+  for (const leg of ['legL', 'legR'] as const) r.add(leg, dye(tube([V(0, 0.03, 0), V(0, -0.44, 0)], 0.13, 0.1), dark), dye(ball(0, -0.44, 0.07, 0.12, 0.08, 0.19), iron));
+  r.add('torso', dye(ball(0, 0.26, 0, 0.38, 0.38, 0.29), iron), dye(turned([[0.42, -0.3], [0.38, -0.08], [0.32, 0.08]], 12), cloth), dye(torus(0.36, 0.045, 0, 0.0, 0), 0xb88a36), ...[-1, 1].map((k) => dye(ball(k * 0.38, 0.5, 0, 0.2, 0.15, 0.2), iron, 1.2)));
+  r.add('head', dye(ball(0, 0.1, 0, 0.2, 0.22, 0.21), iron, 1.15), dye(turned([[0.23, 0.0], [0.21, 0.05]], 12), 0xb88a36), dye(new THREE.ConeGeometry(0.05, 0.22, 6).translate(0, 0.38, 0), 0xb88a36), dye(ball(0, 0.06, 0.13, 0.14, 0.05, 0.09), 0x120c0c));
+  for (const k of [-1, 1]) r.lit('head', ball(k * 0.07, 0.07, 0.2, 0.034, 0.02, 0.025), 0xff5a2a, 1.9);
+  for (const [a, e] of [['armL', 'elbowL'], ['armR', 'elbowR']] as const) {
+    r.add(a, dye(tube([V(0, 0.03, 0), V(0, -0.26, 0)], 0.11, 0.09), dark));
+    r.add(e, dye(tube([V(0, 0, 0), V(0, -0.24, 0)], 0.09, 0.08), iron), dye(ball(0, -0.28, 0.01, 0.095, 0.095, 0.085), iron));
+  }
+  r.add('elbowR', dye(tube([V(0, -0.28, -0.12), V(0, -0.28, 0.5)], 0.035), 0x5c4030), dye(ball(0, -0.28, 0.58, 0.13, 0.13, 0.13), iron, 1.2));
+  // The face points along the forearm, so a raised arm presents it. Height runs along local z.
+  const board = new THREE.CylinderGeometry(0.62, 0.62, 0.1, 6).scale(0.82, 1, 1.12);
+  r.add('prop', dye(board.translate(0.27, -0.14, -0.05), 0x8a3036, 1.2), dye(new THREE.TorusGeometry(0.6, 0.06, 5, 6).rotateX(1.571).rotateY(0.5236).scale(0.82, 1, 1.12).translate(0.27, -0.17, -0.05), iron, 1.35), dye(ball(0.27, -0.2, -0.05, 0.17, 0.12, 0.17), 0xd8ac4a, 1.2),
+    ...[-1, 1].map((k) => dye(tube([V(0.27 + k * 0.12, -0.2, 0.02), V(0.27 + k * 0.3, -0.21, 0.18), V(0.27 + k * 0.28, -0.22, 0.42)], 0.05, 0.015), 0xe6dcc0)));
+  return r.root;
+}
+/** A tall robe with no feet, a crescent crown and a violet flame. */
+function buildPriest(): THREE.Group {
+  const r = rig({ hip: 0.62, stance: 0.1, torso: 0.16, neck: [0.66, 0.05], shoulder: [0.27, 0.54], elbow: 0.31 });
+  const robe = 0xb9ad94, trim = 0x8c2f34, skin = 0xa8a0b4;
+  r.add('torso', dye(turned([[0.5, -0.76], [0.4, -0.5], [0.27, -0.1], [0.25, 0.2], [0.28, 0.45], [0.12, 0.62]], 14), robe, 1.15), dye(torus(0.48, 0.035, 0, -0.72, 0), trim), dye(torus(0.26, 0.03, 0, 0.0, 0), trim), dye(turned([[0.42, 0.42], [0.32, 0.54], [0.14, 0.66]], 12), 0x574a4e, 1.2), dye(new THREE.BoxGeometry(0.15, 0.9, 0.02).rotateX(-0.2).translate(0, -0.22, 0.32), trim));
+  r.add('head', dye(ball(0, 0.12, 0, 0.17, 0.21, 0.17), 0x574a4e, 1.2), dye(ball(0, 0.1, 0.09, 0.115, 0.15, 0.1), 0xe6dcc0), dye(tube([V(-0.34, 0.62, 0), V(-0.3, 0.36, 0), V(0, 0.27, 0), V(0.3, 0.36, 0), V(0.34, 0.62, 0)], 0.05, 0.045), trim, 1.2));
+  for (const k of [-1, 1]) r.lit('head', ball(k * 0.05, 0.13, 0.18, 0.034, 0.045, 0.02), 0xb45aff, 2);
+  for (const [a, e] of [['armL', 'elbowL'], ['armR', 'elbowR']] as const) {
+    r.add(a, dye(tube([V(0, 0.03, 0), V(0, -0.31, 0)], 0.085, 0.1), robe));
+    r.add(e, dye(tube([V(0, 0.02, 0), V(0, -0.24, 0)], 0.1, 0.15), robe), dye(ball(0, -0.32, 0.01, 0.06, 0.075, 0.055), skin));
+  }
+  r.add('prop', dye(tube([V(0, 0, -1.0), V(0.02, 0, 0), V(0, 0, 0.85)], 0.035), 0x4a3424), dye(tube([V(0, -0.2, 1.0), V(0, -0.14, 0.82), V(0, 0.14, 0.82), V(0, 0.2, 1.0)], 0.035, 0.03), trim));
+  r.lit('prop', ball(0, 0, 1.02, 0.12, 0.12, 0.19), 0xa84aff, 2.2);
+  return r.root;
+}
+
+const BUILD: Record<FoeKind, () => THREE.Group> = { scout: buildScout, thrall: buildThrall, hound: buildHound, archer: buildArcher, shield: buildShield, priest: buildPriest, brute: buildBrute };
 const prototypes = new Map<FoeKind, THREE.Group>();
 function prototype(kind: FoeKind): THREE.Group {
   let p = prototypes.get(kind);
   if (!p) {
-    p = kind === 'scout' ? buildScout() : kind === 'thrall' ? buildThrall() : buildBrute();
+    p = BUILD[kind]();
     bakeCharacter(p, glowing());
     prototypes.set(kind, p);
   }
   return p;
 }
-export function warmFoes(): THREE.Group[] { return (['scout', 'thrall', 'brute'] as const).map(prototype); }
+export function warmFoes(): THREE.Group[] { return FOE_KINDS.map(prototype); }
 
 export interface FoeBody {
   root: THREE.Object3D;
   /** `u` is progress through the current act, 0..1. */
   pose(dt: number, act: FoeAct, u: number, pace: number): void;
   flash: number;
+  /** Shieldbearer only: his shield is up. */
+  guard: boolean;
 }
 export function createFoe(kind: FoeKind, seed: number): FoeBody {
   const root = clone(prototype(kind));
@@ -150,17 +224,18 @@ export function createFoe(kind: FoeKind, seed: number): FoeBody {
   const b = {} as Record<Name, THREE.Object3D>;
   for (const n of NAMES) b[n] = root.getObjectByName(n)!;
   const hip = b.legL.position.y;
-  const heavy = kind === 'brute', sly = kind === 'scout';
-  const scale = kind === 'scout' ? 1.12 : kind === 'thrall' ? 1.04 + (seed % 5) * 0.03 : 1.18;
+  const heavy = kind === 'brute', beast = kind === 'hound', sly = kind === 'scout';
+  const scale = kind === 'scout' ? 1.12 : kind === 'thrall' ? 1.04 + (seed % 5) * 0.03 : { hound: 1.2, archer: 1.08, shield: 1.16, priest: 1.12, brute: 1.18 }[kind];
   root.scale.setScalar(scale);
-  let phase = seed * 1.7, t = seed, w = 0;
+  let phase = seed * 1.7, t = seed, w = 0, up = 1;
   const api: FoeBody = {
     root,
     flash: 0,
+    guard: true,
     pose(dt, act, u, pace) {
       t += dt;
       w += ((act === 'move' ? pace : 0) - w) * Math.min(1, dt * 9);
-      phase += dt * (heavy ? 7 : sly ? 14 : 10) * Math.max(0.3, pace);
+      phase += dt * (heavy ? 7 : sly || beast ? 14 : 10) * Math.max(0.3, pace);
       const s = Math.sin(phase), c2 = Math.cos(phase * 2), breath = Math.sin(t * 2.1);
       const lift = heavy ? 0.09 : 0.06;
       b.body.position.set(0, w * lift * (1 - c2) * 0.6, 0);
@@ -178,7 +253,68 @@ export function createFoe(kind: FoeKind, seed: number): FoeBody {
       b.armL.rotation.set(-reach * 0.5 - 0.25 + w * s * 0.4, 0, -0.18);
       b.elbowL.rotation.set(heavy ? -0.5 : -0.7, 0, 0);
       b.prop.rotation.set(heavy ? 0.55 : 0.2, 0, 0);
-      if (act === 'attack') {
+      if (kind === 'archer') b.prop.rotation.x = -0.8;
+      if (kind === 'priest') { // glides, staff upright
+        b.armL.rotation.set(-0.95, 0, -0.1);
+        b.elbowL.rotation.x = -0.62;
+        b.prop.rotation.x = 0;
+        b.body.position.y = 0.06 + Math.sin(t * 2.4) * 0.04;
+        b.torso.rotation.x = 0.06 + w * 0.2;
+        b.head.rotation.x = -0.1;
+      }
+      if (kind === 'shield') {
+        up += ((api.guard && act !== 'stagger' && act !== 'dead' ? 1 : 0) - up) * Math.min(1, dt * 12);
+        b.torso.rotation.x = 0.16 + w * 0.08;
+        b.armL.rotation.set(-0.3 - up * 0.75, 0, -0.18 + up * 0.1);
+        b.elbowL.rotation.x = -0.3 - up * 0.35;
+        b.prop.rotation.x = 0;
+      }
+      if (beast) {
+        const fore = Math.sin(phase), hind = Math.sin(phase + 0.7);
+        b.body.position.y = w * Math.abs(s) * 0.12;
+        b.body.rotation.set(w * s * 0.12, 0, 0);
+        b.torso.rotation.set(-w * s * 0.1, 0, 0);
+        b.head.rotation.set(0.12 - w * 0.2 + breath * 0.05, (1 - w) * Math.sin(t * 1.3) * 0.3, 0);
+        b.legL.rotation.x = w * hind * 0.95;
+        b.legR.rotation.x = w * Math.sin(phase + 1.1) * 0.95;
+        b.armL.rotation.set(-w * fore * 1.0, 0, 0);
+        b.armR.rotation.set(-w * Math.sin(phase + 0.4) * 1.0, 0, 0);
+        b.elbowL.rotation.x = b.elbowR.rotation.x = w * 0.3;
+      }
+      if (act === 'attack' && beast) {
+        // Sinks back on its haunches, then stretches out flat through the air.
+        const wind = smooth(0, 0.3, u) * (1 - smooth(0.44, 0.5, u)), fly = smooth(0.46, 0.54, u) * (1 - smooth(0.78, 0.9, u));
+        b.body.position.y = -wind * 0.2 + fly * 0.38;
+        b.body.position.z = -wind * 0.22;
+        b.torso.rotation.x = wind * 0.22 - fly * 0.18;
+        b.head.rotation.x = -wind * 0.5 - fly * 0.1;
+        b.armL.rotation.x = b.armR.rotation.x = -wind * 0.7 - fly * 1.35;
+        b.elbowL.rotation.x = b.elbowR.rotation.x = wind * 0.5;
+        b.legL.rotation.x = b.legR.rotation.x = -wind * 0.5 + fly * 1.2;
+      } else if (act === 'attack' && kind === 'archer') {
+        const raise = smooth(0, 0.25, u) * (1 - smooth(0.85, 1, u)), pull = smooth(0.2, 0.6, u) * (1 - smooth(0.74, 0.77, u));
+        b.torso.rotation.set(0.02, raise * 0.5, 0);
+        b.head.rotation.set(0, -raise * 0.45, 0);
+        b.armL.rotation.set(-0.25 - raise * 1.3, 0, raise * 0.35);
+        b.elbowL.rotation.x = -0.7 * (1 - raise);
+        b.prop.rotation.x = -0.8 * (1 - raise);
+        b.armR.rotation.set(-0.15 - raise * 1.35, 0, 0.16 + pull * 0.75);
+        b.elbowR.rotation.x = -0.45 - pull * 1.6;
+      } else if (act === 'attack' && kind === 'priest') {
+        const raise = smooth(0, 0.3, u) * (1 - smooth(0.8, 1, u)), slam = smooth(0.72, 0.8, u) * (1 - smooth(0.88, 1, u));
+        b.armL.rotation.x = -0.95 - raise * 1.2 + slam * 1.1;
+        b.elbowL.rotation.x = -0.62 + raise * 0.5;
+        b.prop.rotation.x = raise * 0.7 - slam * 0.6;
+        b.armR.rotation.set(-0.15 - raise * 2.1, 0, 0.16 + raise * 0.5);
+        b.torso.rotation.x = -raise * 0.18 + slam * 0.3;
+        b.body.position.y += raise * 0.22;
+      } else if (act === 'attack' && kind === 'shield') {
+        // Drives the whole shield forward.
+        const wind = smooth(0, 0.4, u) * (1 - smooth(0.46, 0.55, u)), hit = smooth(0.46, 0.56, u) * (1 - smooth(0.75, 1, u));
+        b.torso.rotation.set(0.16 - wind * 0.3 + hit * 0.3, -wind * 0.5 + hit * 0.35, 0);
+        b.armL.rotation.x += wind * 0.35 - hit * 0.45;
+        b.body.position.z = -wind * 0.2 + hit * 0.45;
+      } else if (act === 'attack') {
         const wind = smooth(0, 0.42, u), hit = smooth(0.46, 0.6, u), rest = smooth(0.7, 1, u);
         const swing = (wind - hit) * (1 - rest);
         b.armL.rotation.x = -0.25 - wind * 2.5 + hit * 2.1 + rest * 0.4;

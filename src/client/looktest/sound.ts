@@ -59,5 +59,11 @@ export const sound = {
   level: () => { [392, 494, 587, 784].forEach((f, i) => note('triangle', f, f, i * 0.09, 0.5, 0.16)); },
   empty: () => note('square', 120, 100, 0, 0.08, 0.1, 500),
   swing: () => noise(0.12, 0.12, 700, 1500),
+  clang: () => { note('square', 1180, 940, 0, 0.16, 0.12, 5000); note('triangle', 1730, 1500, 0, 0.22, 0.14, 6000); noise(0.05, 0.3, 3000, 6000); },
+  growl: () => { note('sawtooth', 88, 128, 0, 0.42, 0.26, 620); note('sawtooth', 93, 136, 0, 0.42, 0.2, 620); },
+  draw: () => note('triangle', 240, 420, 0, 0.5, 0.05, 1500),
+  loose: () => { noise(0.14, 0.4, 1500, 4200); note('triangle', 330, 140, 0, 0.12, 0.26); },
+  chant: () => { for (const f of [164, 208, 246]) note('sine', f, f * 1.12, 0, 1.2, 0.13); },
+  marked: () => { note('sawtooth', 415, 104, 0, 0.8, 0.22, 1400); note('sine', 622, 156, 0.05, 0.8, 0.2); },
   safe: () => { note('triangle', 294, 294, 0, 0.7, 0.14); note('triangle', 440, 440, 0.22, 1.1, 0.14); },
 };
