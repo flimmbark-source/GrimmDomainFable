@@ -5,7 +5,7 @@
  * mossy tops) on top of the texture.
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export type Rng = () => number;
 export function rng(seed: number): Rng {
@@ -49,6 +49,8 @@ export interface LimbOptions {
   sides?: number;
   /** Depth of the lengthwise ridges, as a share of the radius. */
   ridge?: number;
+  /** Rings per metre. */
+  detail?: number;
   /** Metres of limb per texture repeat. */
   texture?: number;
   shade?: (p: THREE.Vector3, normal: THREE.Vector3) => THREE.Color;
@@ -59,7 +61,7 @@ export function limb(points: THREE.Vector3[], radius: (t: number) => number, o: 
   const sides = o.sides ?? 12;
   const ridge = o.ridge ?? 0.12;
   const curve = new THREE.CatmullRomCurve3(points, false, 'centripetal');
-  const rings = Math.max(6, Math.ceil(curve.getLength() * 3));
+  const rings = Math.max(5, Math.ceil(curve.getLength() * (o.detail ?? 1.7)));
   const frames = curve.computeFrenetFrames(rings, false);
   const length = curve.getLength();
   const pos: number[] = [], uv: number[] = [], index: number[] = [];
@@ -137,7 +139,7 @@ export function tree(seed: number, o: TreeOptions): TreeShape {
     trunk.push(new THREE.Vector3(x, (o.height * 0.74 * i) / 5, z));
   }
   const flare = (t: number) => o.girth * (0.36 + 0.64 * (1 - t) ** 1.3 + 0.75 * Math.exp(-t * 13));
-  wood.push(limb(trunk, flare, { sides: 20, ridge: 0.13, shade }));
+  wood.push(limb(trunk, flare, { sides: 13, ridge: 0.13, shade }));
   const spine = new THREE.CatmullRomCurve3(trunk, false, 'centripetal');
 
   // Clawed roots gripping the ground.
@@ -148,7 +150,7 @@ export function tree(seed: number, o: TreeOptions): TreeShape {
     const bend = between(r, -0.6, 0.6);
     const at = (d: number, y: number, k: number) => new THREE.Vector3(Math.cos(a + bend * k) * d, y, Math.sin(a + bend * k) * d);
     wood.push(limb([at(o.girth * 0.3, o.girth * 1.7, 0), at(o.girth * 1.15, o.girth * 0.75, 0.1), at(len * 0.6, o.girth * 0.28, 0.5), at(len * 0.85, o.girth * 0.05, 0.9), at(len, -o.girth * 0.5, 1.2)],
-      (t) => o.girth * 0.42 * (1 - t * 0.78), { sides: 9, ridge: 0.1, shade }));
+      (t) => o.girth * 0.42 * (1 - t * 0.78), { sides: 6, ridge: 0.1, shade }));
   }
 
   const clumpAt = (p: THREE.Vector3, size: number) => crown.push(leafClump(r, p, size));
@@ -162,13 +164,13 @@ export function tree(seed: number, o: TreeOptions): TreeShape {
     const p = (d: number, up: number, k: number) => start.clone().add(new THREE.Vector3(Math.cos(a + kink * k) * d, up, Math.sin(a + kink * k) * d));
     const path = [start.clone(), p(len * 0.3, len * 0.2, 0.1), p(len * 0.62, len * (0.24 + droop * 0.4), 0.7), p(len, len * (0.2 + droop), 0.4)];
     const thick = flare(t) * 0.62;
-    wood.push(limb(path, (u) => thick * (1 - u * 0.82), { sides: 8, ridge: 0.08, shade }));
+    wood.push(limb(path, (u) => thick * (1 - u * 0.82), { sides: 6, ridge: 0.08, shade }));
     if (o.bare) {
       for (let k = 0; k < 3; k += 1) {
         const from = new THREE.CatmullRomCurve3(path).getPointAt(between(r, 0.45, 0.95));
         const b = a + between(r, -1.4, 1.4), l = len * between(r, 0.25, 0.5);
         wood.push(limb([from, from.clone().add(new THREE.Vector3(Math.cos(b) * l * 0.5, l * 0.2, Math.sin(b) * l * 0.5)), from.clone().add(new THREE.Vector3(Math.cos(b + 0.5) * l, l * between(r, 0, 0.7), Math.sin(b + 0.5) * l))],
-          (u) => thick * 0.36 * (1 - u * 0.9), { sides: 5, ridge: 0, shade }));
+          (u) => thick * 0.36 * (1 - u * 0.9), { sides: 4, ridge: 0, shade }));
       }
     } else {
       clumpAt(path[3]!, o.crown * between(r, 0.8, 1.1));
@@ -180,19 +182,19 @@ export function tree(seed: number, o: TreeOptions): TreeShape {
     clumpAt(top.clone().add(new THREE.Vector3(0, o.crown * 0.45, 0)), o.crown * 1.15);
     clumpAt(top.clone().add(new THREE.Vector3(o.crown * 0.6, 0, -o.crown * 0.4)), o.crown * 0.9);
   }
-  return { wood: merge(wood), crown: crown.length ? merge(crown) : null };
+  return { wood: mergeVertices(merge(wood), 1e-3), crown: crown.length ? mergeVertices(merge(crown), 1e-3) : null };
 }
 
 /** A puff of painted leaf cards, lit as one round mass like classic RTS trees. */
 export function leafClump(r: Rng, centre: THREE.Vector3, size: number): THREE.BufferGeometry {
   const cards: THREE.BufferGeometry[] = [];
-  const n = 9;
+  const n = 7;
   for (let i = 0; i < n; i += 1) {
     const up = 1 - (i / (n - 1)) * 1.25;
     const a = i * 2.4 + r() * 0.8;
     const flat = Math.sqrt(Math.max(0, 1 - up * up));
     const dir = new THREE.Vector3(Math.cos(a) * flat, up, Math.sin(a) * flat).normalize();
-    const g = new THREE.PlaneGeometry(size * between(r, 1.1, 1.5), size * between(r, 1.1, 1.5), 2, 2);
+    const g = new THREE.PlaneGeometry(size * between(r, 1.25, 1.6), size * between(r, 1.25, 1.6), 2, 2);
     const pos = g.getAttribute('position') as THREE.BufferAttribute;
     // Cup each card so its rim folds down around the mass.
     for (let k = 0; k < pos.count; k += 1) pos.setZ(k, -0.42 * (pos.getX(k) ** 2 + pos.getY(k) ** 2) / size);
@@ -217,9 +219,9 @@ export function leafClump(r: Rng, centre: THREE.Vector3, size: number): THREE.Bu
 }
 
 /** Boulder: chunky planes with softened edges. */
-export function rock(seed: number, size: THREE.Vector3): THREE.BufferGeometry {
+export function rock(seed: number, size: THREE.Vector3, detail = 6): THREE.BufferGeometry {
   const r = rng(seed);
-  const g = new THREE.IcosahedronGeometry(1, 9);
+  const g = new THREE.IcosahedronGeometry(1, detail);
   const cuts = Array.from({ length: 13 }, () => ({
     n: new THREE.Vector3(between(r, -1, 1), between(r, -0.7, 1), between(r, -1, 1)).normalize(), d: between(r, 0.6, 0.86) }));
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
@@ -263,7 +265,7 @@ function shadeStone(h: number, n: THREE.Vector3, p: THREE.Vector3): THREE.Color 
 
 /** One worn building stone: rounded, dented, with a lighter painted rim. */
 export function block(r: Rng, w: number, h: number, d: number): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d, 6, 5, 6).toNonIndexed();
+  const g = new THREE.BoxGeometry(w, h, d, 4, 3, 4).toNonIndexed();
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
   const seed = r() * 90;
   const bevel = Math.min(w, h, d) * 0.2;

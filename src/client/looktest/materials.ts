@@ -5,7 +5,7 @@ const loader = new THREE.TextureLoader();
 export function texture(name: string, repeat = true): THREE.Texture {
   const t = loader.load(`${import.meta.env.BASE_URL}art/dark-wood/${name}.webp`);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
@@ -55,8 +55,8 @@ export function foliage(name: string, time: { value: number }, sway: number, glo
 }
 
 /** Forest floor: moss, dirt, fallen leaves and flagstones blended by painted height. */
-export function ground(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ map: texture('moss'), vertexColors: true });
+export function groundBlend(): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({ map: texture('moss'), toneMapped: false, fog: false, side: THREE.DoubleSide });
   const grass = texture('grass'), dirt = texture('dirt'), leaves = texture('leaves'), flag = texture('flag');
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, { tGrass: { value: grass }, tDirt: { value: dirt }, tLeaves: { value: leaves }, tFlag: { value: flag } });
@@ -122,4 +122,20 @@ export function mist(time: { value: number }, w: number, h: number, colour: numb
         #include <colorspace_fragment>
       }` });
   return new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+}
+
+/** Blend the forest floor once, from above, into a single picture the game can reuse every frame. */
+export function bakeGround(renderer: THREE.WebGLRenderer, mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>, blend: THREE.Material, metres: number): void {
+  const side = Math.min(4096, renderer.capabilities.maxTextureSize);
+  const target = new THREE.WebGLRenderTarget(side, side, { colorSpace: THREE.SRGBColorSpace, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4, depthBuffer: false });
+  const above = new THREE.OrthographicCamera(-metres / 2, metres / 2, metres / 2, -metres / 2, 1, 60);
+  above.position.y = 30;
+  above.lookAt(0, 0, 0);
+  const stage = new THREE.Scene();
+  stage.add(new THREE.Mesh(mesh.geometry, blend));
+  renderer.setRenderTarget(target);
+  renderer.render(stage, above);
+  renderer.setRenderTarget(null);
+  mesh.material.map = target.texture;
+  mesh.material.needsUpdate = true;
 }

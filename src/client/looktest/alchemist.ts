@@ -5,6 +5,7 @@
  * She stands on the origin and faces +Z.
  */
 import * as THREE from 'three';
+import { bakeCharacter } from './bake.ts';
 import { texture } from './materials.ts';
 import { between, limb, merge, paint, rng, smooth } from './shapes.ts';
 
@@ -36,9 +37,9 @@ function tone(g: THREE.BufferGeometry, low = LOW, high = HIGH): THREE.BufferGeom
   paint(f, (p, n) => low.clone().lerp(high, THREE.MathUtils.clamp(smooth(min.y, max.y, p.y) * 0.65 + (n.y * 0.5 + 0.5) * 0.4, 0, 1)));
   return f;
 }
-const ball = (x: number, y: number, z: number, rx: number, ry = rx, rz = rx) => new THREE.SphereGeometry(1, 20, 14).scale(rx, ry, rz).translate(x, y, z);
-const turned = (profile: [number, number][], sides = 20) => new THREE.LatheGeometry(profile.map(([a, b]) => new THREE.Vector2(a, b)), sides);
-const tube = (points: THREE.Vector3[], from: number, to = from, sides = 10) => limb(points, (t) => from + (to - from) * t, { sides, ridge: 0, texture: 0.8 });
+const ball = (x: number, y: number, z: number, rx: number, ry = rx, rz = rx) => new THREE.SphereGeometry(1, 12, 8).scale(rx, ry, rz).translate(x, y, z);
+const turned = (profile: [number, number][], sides = 14) => new THREE.LatheGeometry(profile.map(([a, b]) => new THREE.Vector2(a, b)), sides);
+const tube = (points: THREE.Vector3[], from: number, to = from, sides = 7) => limb(points, (t) => from + (to - from) * t, { sides, ridge: 0, texture: 0.8, detail: 5 });
 
 export interface Alchemist {
   root: THREE.Group;
@@ -67,7 +68,7 @@ export function createAlchemist(): Alchemist {
   });
   const leather = coat('leather'), brass = coat('brass'), hair = coat('hair', 1, 1), skin = coat('skin');
   const joint = (parent: THREE.Object3D, x: number, y: number, z: number) => {
-    const o = new THREE.Object3D();
+    const o = new THREE.Bone();
     o.position.set(x, y, z);
     parent.add(o);
     return o;
@@ -93,7 +94,7 @@ export function createAlchemist(): Alchemist {
 
   // ---- Robe -----------------------------------------------------------------
   const hips = joint(body, 0, 0, 0);
-  const skirt = new THREE.CylinderGeometry(0.33, 0.52, 0.6, 54, 10, true).translate(0, 0.42, 0);
+  const skirt = new THREE.CylinderGeometry(0.33, 0.52, 0.6, 40, 6, true).translate(0, 0.42, 0);
   const sp = skirt.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < sp.count; i += 1) {
     const a = Math.atan2(sp.getX(i), sp.getZ(i)), low = smooth(0.72, 0.1, sp.getY(i));
@@ -107,10 +108,10 @@ export function createAlchemist(): Alchemist {
 
   // ---- Torso --------------------------------------------------------------------
   const torso = joint(body, 0, 0.68, 0);
-  add(torso, robe, tone(turned([[0.3, -0.06], [0.41, 0.03], [0.44, 0.16], [0.4, 0.31], [0.32, 0.44], [0.23, 0.53], [0.14, 0.57], [0, 0.58]], 26).scale(1, 1, 0.92)),
+  add(torso, robe, tone(turned([[0.3, -0.06], [0.41, 0.03], [0.44, 0.16], [0.4, 0.31], [0.32, 0.44], [0.23, 0.53], [0.14, 0.57], [0, 0.58]], 14).scale(1, 1, 0.92)),
     // Rolled collar and a shoulder cape, thrown back.
     tone(new THREE.TorusGeometry(0.21, 0.075, 8, 22).rotateX(1.45).translate(0, 0.52, 0.02)),
-    tone(turned([[0.5, 0.27], [0.47, 0.36], [0.37, 0.47], [0.2, 0.55]], 26).scale(1, 1, 0.9)));
+    tone(turned([[0.5, 0.27], [0.47, 0.36], [0.37, 0.47], [0.2, 0.55]], 14).scale(1, 1, 0.9)));
   // Leather apron, belt and chest strap.
   const apron = new THREE.CylinderGeometry(0.455, 0.53, 0.62, 16, 5, true, -0.62, 1.24).translate(0, -0.18, 0.012).scale(1, 1, 0.94);
   leather.side = THREE.DoubleSide;
@@ -124,7 +125,7 @@ export function createAlchemist(): Alchemist {
   const shine = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const flask = (parent: THREE.Object3D, m: THREE.Material, size: number, x: number, y: number, z: number, tall = 1) => {
     const o = joint(parent, x, y, z);
-    add(o, m, tone(turned([[0, 0], [0.7, 0.05], [1, 0.45], [1, 0.8 * tall], [0.62, 1.25 * tall], [0.3, 1.5 * tall], [0.3, 1.9 * tall], [0, 1.9 * tall]], 16).scale(size, size, size), new THREE.Color(0.16, 0.18, 0.3), new THREE.Color(1.5, 1.5, 1.35)));
+    add(o, m, tone(turned([[0, 0], [0.7, 0.05], [1, 0.45], [1, 0.8 * tall], [0.62, 1.25 * tall], [0.3, 1.5 * tall], [0.3, 1.9 * tall], [0, 1.9 * tall]], 14).scale(size, size, size), new THREE.Color(0.16, 0.18, 0.3), new THREE.Color(1.5, 1.5, 1.35)));
     add(o, leather, tone(new THREE.CylinderGeometry(size * 0.3, size * 0.24, size * 0.4, 8).translate(0, size * 2.02 * tall, 0), new THREE.Color(0.9, 0.8, 0.7), new THREE.Color(1.5, 1.35, 1.15)),
       tone(new THREE.TorusGeometry(size * 0.34, size * 0.09, 6, 12).rotateX(1.571).translate(0, size * 1.62 * tall, 0)));
     const glint = new THREE.Mesh(ball(-size * 0.62, size * 0.95 * tall, size * 0.62, size * 0.13, size * 0.28, size * 0.08), shine);
@@ -142,13 +143,12 @@ export function createAlchemist(): Alchemist {
     tone(ball(0, 0.185, 0.29, 0.066, 0.06, 0.09), new THREE.Color(0.95, 0.5, 0.45), new THREE.Color(1.2, 0.95, 0.88)),
     tone(ball(-0.28, 0.2, 0, 0.045, 0.085, 0.06), warm, bright), tone(ball(0.28, 0.2, 0, 0.045, 0.085, 0.06), warm, bright));
   const white = new THREE.MeshLambertMaterial({ color: 0xf4ead6, emissive: 0x4a4640 }), ink = new THREE.MeshLambertMaterial({ color: 0x1d1420 });
-  const eyes: THREE.Mesh[] = [];
+  const eyes: THREE.Object3D[] = [];
   for (const s of [-1, 1]) {
-    const eye = new THREE.Mesh(ball(0, 0, 0, 0.056, 0.062, 0.035), white);
-    eye.position.set(s * 0.095, 0.255, 0.232);
+    const eye = joint(head, s * 0.095, 0.255, 0.232);
+    eye.add(new THREE.Mesh(ball(0, 0, 0, 0.056, 0.062, 0.035), white));
     const dot = new THREE.Mesh(ball(-s * 0.008, -0.004, 0.026, 0.026, 0.03, 0.016), ink);
     eye.add(dot);
-    head.add(eye);
     eyes.push(eye);
     add(head, hair, tube([V(s * 0.035, 0.32, 0.262), V(s * 0.1, 0.355, 0.25), V(s * 0.185, 0.33, 0.2)], 0.032, 0.014, 7));
   }
@@ -177,11 +177,11 @@ export function createAlchemist(): Alchemist {
   head.add(new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.38, 5).scale(1, 1, 0.25).rotateZ(-1.05).translate(-0.17, 0.72, -0.13), new THREE.MeshLambertMaterial({ color: 0xe9d9b4, emissive: 0x3a2c1a })));
 
   // ---- Arms: big gloves --------------------------------------------------------------------------
-  const arms = [-1, 1].map((side) => {
+  const arms = [-1, 1].map((side): Arm => {
     const shoulder = joint(torso, side * 0.36, 0.4, 0.02);
     add(shoulder, robe, tone(ball(0, -0.01, 0, 0.15, 0.14, 0.15)), tone(tube([V(0, 0, 0), V(side * 0.02, -0.16, 0), V(side * 0.01, -0.3, 0)], 0.125, 0.12)));
     const elbow = joint(shoulder, side * 0.01, -0.29, 0);
-    add(elbow, robe, tone(turned([[0.18, -0.24], [0.19, -0.22], [0.13, -0.06], [0.12, 0.03], [0, 0.06]], 16)));
+    add(elbow, robe, tone(turned([[0.18, -0.24], [0.19, -0.22], [0.13, -0.06], [0.12, 0.03], [0, 0.06]], 14)));
     const hand = joint(elbow, 0, -0.29, 0);
     const fingers: THREE.BufferGeometry[] = [tone(turned([[0.12, 0.06], [0.135, 0.1], [0.1, 0.0]], 14)), tone(ball(0, -0.06, 0, 0.115, 0.11, 0.125))];
     for (const f of [-0.075, 0, 0.075]) fingers.push(tone(tube([V(side * -0.01, -0.11, f), V(side * -0.02, -0.19, f * 1.1), V(side * -0.065, -0.225, f)], 0.043, 0.036, 7)));
@@ -203,11 +203,11 @@ export function createAlchemist(): Alchemist {
     ...[-0.24, 0.24].map((x) => tube([V(x, 0.36, 0.0), V(x, 0.47, 0.22), V(x * 1.06, 0.3, 0.63), V(x * 1.1, -0.02, 0.68)], 0.04)));
   // The big retort, with its copper spout looping over to a smaller flask.
   const jars = [flask(pack, brew.green, 0.19, -0.2, -0.11, -0.25), flask(pack, brew.amber, 0.13, 0.2, -0.12, -0.3, 1.15), flask(pack, brew.rose, 0.15, 0.22, 0.46, -0.24, 1.05)];
-  add(pack, brass, tone(turned([[0, 0.46], [0.17, 0.47], [0.215, 0.6], [0.19, 0.74], [0.1, 0.84], [0.075, 0.95], [0.13, 1.0], [0.1, 1.08], [0, 1.12]], 20).translate(-0.2, 0, -0.24), new THREE.Color(0.5, 0.36, 0.36), new THREE.Color(1.35, 1.2, 1)),
+  add(pack, brass, tone(turned([[0, 0.46], [0.17, 0.47], [0.215, 0.6], [0.19, 0.74], [0.1, 0.84], [0.075, 0.95], [0.13, 1.0], [0.1, 1.08], [0, 1.12]], 14).translate(-0.2, 0, -0.24), new THREE.Color(0.5, 0.36, 0.36), new THREE.Color(1.35, 1.2, 1)),
     tone(tube([V(-0.2, 1.05, -0.24), V(-0.16, 1.3, -0.24), V(0.08, 1.32, -0.24), V(0.17, 1.12, -0.24), V(0.27, 1.0, -0.24), V(0.22, 0.78, -0.24)], 0.034), new THREE.Color(0.7, 0.45, 0.4), new THREE.Color(1.3, 1.1, 0.95)),
     tone(new THREE.TorusGeometry(0.205, 0.02, 6, 20).rotateX(1.571).translate(-0.2, 0.62, -0.24)));
   // Rolled recipes.
-  const parchment = coat('skin');
+  const parchment = skin;
   for (const [x, z, lean] of [[0.02, -0.4, 0.14], [0.1, -0.44, -0.16], [-0.02, -0.46, 0.3]] as const) {
     add(pack, parchment, tone(new THREE.CylinderGeometry(0.045, 0.045, 0.52, 10).rotateZ(lean).translate(x, 0.7, z), new THREE.Color(0.7, 0.7, 0.62), new THREE.Color(1.2, 1.25, 1.1)));
   }
@@ -216,10 +216,12 @@ export function createAlchemist(): Alchemist {
   add(dangles[0]!, brass, tone(tube([V(0, 0, 0), V(0, -0.3, 0)], 0.018)), tone(ball(0, -0.36, 0.03, 0.075, 0.06, 0.075)));
   add(dangles[1]!, brass, tone(new THREE.CylinderGeometry(0.07, 0.085, 0.03, 8).translate(0, -0.29, 0)), tone(new THREE.ConeGeometry(0.1, 0.09, 8).translate(0, -0.09, 0)), tone(tube([V(0, 0, 0), V(0, -0.08, 0)], 0.012)));
   dangles[1]!.add(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.15, 8).translate(0, -0.2, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.5, 0.5) })));
-  const glow = new THREE.PointLight(0x9be86a, 1.5, 3.4, 1.6);
-  glow.position.set(0, 0.2, -0.85);
-  pack.add(glow);
 
+  // Glass, eyes and lenses share one self-lit painted material.
+  const flat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  flat.onBeforeCompile = (m) => { m.fragmentShader = m.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * 0.45;'); };
+  bakeCharacter(root, flat);
+  let holding = true;
   root.scale.setScalar(1.08);
 
   // ---- Animation --------------------------------------------------------------------------------------------
@@ -291,14 +293,14 @@ export function createAlchemist(): Alchemist {
         over(left.shoulder, key(u, [[0, -0.3], [0.3, -1.5], [0.55, 0.5], [1, -0.2]]), 0, 0.4);
         over(head, key(u, [[0, 0], [0.3, -0.12], [0.5, -0.2], [1, 0]]), key(u, [[0, 0], [0.3, 0.5], [0.5, -0.35], [1, 0]]), 0);
         body.position.y += key(u, [[0, 0], [0.3, 0.0], [0.42, 0.11], [0.56, 0], [1, 0]]);
-        held.visible = u < RELEASE;
-        held.scale.setScalar(1);
+        holding = u < RELEASE;
+        held.scale.setScalar(holding ? 1 : 0.0001);
         if (u >= 1) cast = -1;
-      } else if (!held.visible) {
-        held.visible = true;
+      } else if (!holding) {
+        holding = true;
         held.scale.setScalar(0.05);
       }
-      if (held.visible && held.scale.x < 1) held.scale.setScalar(Math.min(1, held.scale.x + dt * 4));
+      if (holding && held.scale.x < 1) held.scale.setScalar(Math.min(1, held.scale.x + dt * 4));
     },
   };
   return api;

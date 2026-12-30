@@ -7,11 +7,11 @@ import { createAlchemist } from './alchemist.ts';
 
 export interface Blocker { x: number; z: number; r: number }
 interface Vial { mesh: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
-interface Splash { ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; light: THREE.PointLight; drops: THREE.Mesh[]; speeds: THREE.Vector3[]; age: number }
+interface Splash { ring: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; drops: THREE.Mesh[]; speeds: THREE.Vector3[]; age: number }
 
 const SPEED = 3.9, BODY = 0.45, REACH = 9;
 
-export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: number) => number, blockers: Blocker[], start: THREE.Vector3) {
+export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: number) => number, blockers: Blocker[], start: THREE.Vector3, soft: THREE.Texture) {
   const her = createAlchemist();
   her.root.position.set(start.x, heightAt(start.x, start.z), start.z);
   let facing = 0.35, path: THREE.Vector3[] = [], aim: THREE.Vector3 | null = null;
@@ -22,9 +22,14 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
   scene.add(mark);
   const vials: Vial[] = [], splashes: Splash[] = [];
   const liquid = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.9, 0.35) });
-  // One light, reused, so a throw never recompiles materials.
-  const flash = new THREE.PointLight(0x8cff52, 0, 8, 1.6);
-  scene.add(flash);
+  const decal = (size: number, material: THREE.MeshBasicMaterial) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2), material);
+    scene.add(m);
+    return m;
+  };
+  // Painted light on the ground instead of a real one, and a blob shadow, as classic RTS games did.
+  const flash = decal(6.5, new THREE.MeshBasicMaterial({ map: soft, color: 0x6fe03a, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }));
+  const shadow = decal(2.1, new THREE.MeshBasicMaterial({ alphaMap: soft, color: 0x02060c, transparent: true, opacity: 0.8, depthWrite: false }));
 
   // Walkable grid, worked out once: the clearing never changes.
   const CELL = 0.35, HALF = 20, N = Math.ceil((HALF * 2) / CELL);
@@ -107,8 +112,9 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
       scene.add(m);
     }
     scene.add(r);
-    flash.position.copy(at).setY(at.y + 0.8);
-    splashes.push({ ring: r, light: flash, drops, speeds, age: 0 });
+    flash.position.copy(at).setY(at.y + 0.1);
+    flash.material.opacity = 1;
+    splashes.push({ ring: r, drops, speeds, age: 0 });
   }
 
   return {
@@ -146,9 +152,10 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
         v.mesh.position.lerpVectors(v.from, v.to, u).setY(THREE.MathUtils.lerp(v.from.y, v.to.y, u) + Math.sin(u * Math.PI) * (0.8 + v.from.distanceTo(v.to) * 0.17));
         if (u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); burst(v.to); }
       }
-      flash.intensity = Math.max(0, flash.intensity - dt * 90);
+      flash.material.opacity = Math.max(0, flash.material.opacity - dt * 2.2);
+      flash.visible = flash.material.opacity > 0;
+      shadow.position.copy(her.root.position).setY(her.root.position.y + 0.05);
       for (const s of [...splashes]) {
-        if (s.age === 0) flash.intensity = 38;
         s.age += dt;
         s.ring.scale.setScalar(0.4 + Math.sqrt(Math.min(1, s.age / 0.5)) * 1.9);
         s.ring.material.opacity = Math.max(0, 1 - s.age / 0.5);

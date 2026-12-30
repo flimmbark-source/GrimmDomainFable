@@ -5,17 +5,13 @@
  * Open /looktest.html on the dev server.
  */
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { flame, foliage, ground, mist, painted, projected, texture } from './materials.ts';
+import { bakeScenery } from './bake.ts';
+import { bakeGround, flame, foliage, groundBlend, mist, painted, projected, texture } from './materials.ts';
 import { createWalkabout, type Blocker } from './walkabout.ts';
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -39,8 +35,9 @@ function heightAt(x: number, z: number): number {
 interface Spot { x: number; z: number; s: number }
 const trunks: Spot[] = [];
 
-function buildGround(): void {
-  const size = 72, n = 220;
+const GROUND = 72, blend = groundBlend();
+function buildGround() {
+  const size = GROUND, n = 130;
   const g = new THREE.PlaneGeometry(size, size, n, n).rotateX(-Math.PI / 2);
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
   const mixer = new Float32Array(pos.count * 3);
@@ -63,9 +60,11 @@ function buildGround(): void {
     k *= 0.9 + 0.2 * noise3(p.x * 0.35, 2, p.z * 0.35);
     return new THREE.Color(0.35 + 0.65 * k, 0.4 + 0.6 * k, 0.5 + 0.5 * k).multiplyScalar(0.35 + 0.65 * k);
   });
-  const mesh = new THREE.Mesh(g, ground());
+  const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true }));
   mesh.receiveShadow = true;
+  mesh.renderOrder = 1; // after the trees, so hidden floor is never shaded
   scene.add(mesh);
+  return mesh;
 }
 
 // ---- Trees ------------------------------------------------------------
@@ -194,9 +193,37 @@ function buildRocks(): void {
   const ring: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 11; i += 1) {
     const a = (i / 11) * 6.28;
-    ring.push(rock(i + 60, V(0.27, 0.22, 0.24)).rotateY(a * 2).translate(Math.cos(a) * 0.98, 0.06, Math.sin(a) * 0.98));
+    ring.push(rock(i + 60, V(0.27, 0.22, 0.24), 3).rotateY(a * 2).translate(Math.cos(a) * 0.98, 0.06, Math.sin(a) * 0.98));
   }
   solid(merge(ring), projected('stone', 1.6), FIRE.x, heightAt(FIRE.x, FIRE.z), FIRE.z);
+}
+/** Soft round dot: glows, embers, blob shadows. */
+const soft = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const pen = c.getContext('2d')!;
+  const fade = pen.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (const [at, v] of [[0, 255], [0.2, 190], [0.45, 90], [0.7, 28], [1, 0]] as const) fade.addColorStop(at, `rgb(${v},${v},${v})`);
+  pen.fillStyle = fade;
+  pen.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+})();
+/** Painted pool of light on the floor: looks like a lamp, costs almost nothing. */
+const pools = new Map<number, THREE.MeshBasicMaterial>();
+function groundGlow(x: number, z: number, size: number, colour: number): void {
+  let m = pools.get(colour);
+  if (!m) pools.set(colour, (m = new THREE.MeshBasicMaterial({ map: soft, color: colour, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40 })));
+  const g = new THREE.PlaneGeometry(size, size, 8, 8).rotateX(-Math.PI / 2);
+  const p = g.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i += 1) p.setXYZ(i, p.getX(i) + x, heightAt(p.getX(i) + x, p.getZ(i) + z) + 0.08, p.getZ(i) + z);
+  scene.add(new THREE.Mesh(g, m));
+}
+/** Haze around a flame, in place of a full-screen bloom pass. */
+function halo(x: number, y: number, z: number, size: number, colour: number, strength: number): void {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: soft, color: colour, transparent: true, opacity: strength, depthWrite: false, blending: THREE.AdditiveBlending }));
+  s.position.set(x, y, z);
+  s.scale.setScalar(size);
+  scene.add(s);
 }
 function paintAll(g: THREE.BufferGeometry, c: THREE.Color): THREE.BufferGeometry {
   const f = g.toNonIndexed();
@@ -251,9 +278,7 @@ function buildPlants(): void {
       const x = cx + between(s, -1.1, 1.1), z = cz + between(s, -0.8, 0.8), k = between(s, 0.45, 1.05);
       for (const [g, m] of [[capShape, capMat], [stem, stemMat]] as const) solid(g, m, x, heightAt(x, z), z).scale.setScalar(k);
     }
-    const glow = new THREE.PointLight(0x35d6de, 1.5, 5, 1.6);
-    glow.position.set(cx, heightAt(cx, cz) + 1.1, cz);
-    scene.add(glow);
+    groundGlow(cx, cz, 4.2, 0x0f555c);
   }
 }
 
@@ -372,6 +397,8 @@ function buildLight(): void {
   fire.shadow.camera.near = 0.75;
   scene.add(fire);
   flickers.push({ light: fire, base: 46, speed: 8 });
+  halo(FIRE.x, y + 1.1, FIRE.z, 7, 0xff8a3a, 0.3);
+  halo(3.28, heightAt(4.1, 0.4) + 2.35, 0.4, 2.6, 0xffb050, 0.6);
   const f = flame(time, 2.1, 2.7);
   f.position.set(FIRE.x, y + 1.3, FIRE.z);
   f.renderOrder = 5;
@@ -386,20 +413,10 @@ function buildLight(): void {
     m.renderOrder = 4;
     scene.add(m);
   }
-  const spot = document.createElement('canvas');
-  spot.width = spot.height = 32;
-  const pen = spot.getContext('2d')!;
-  const fade = pen.createRadialGradient(16, 16, 0, 16, 16, 16);
-  fade.addColorStop(0, '#fff');
-  fade.addColorStop(0.35, '#aaa');
-  fade.addColorStop(1, '#000');
-  pen.fillStyle = fade;
-  pen.fillRect(0, 0, 32, 32);
-  const dot = new THREE.CanvasTexture(spot);
   const make = (n: number, colour: number, size: number, spread: () => [number, number, number]) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: n }, spread).flat(), 3));
-    const p = new THREE.Points(g, new THREE.PointsMaterial({ map: dot, color: colour, size, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const p = new THREE.Points(g, new THREE.PointsMaterial({ map: soft, color: colour, size, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     scene.add(p);
     return p;
   };
@@ -408,12 +425,13 @@ function buildLight(): void {
 }
 
 buildForest();
-buildGround();
+const floor = buildGround();
 buildRuin();
 buildRocks();
 buildPlants();
 buildCamp();
 buildLight();
+bakeScenery(scene);
 
 // ---- The Alchemist ---------------------------------------------------------------------
 const cross = (x: number, z: number): [number, number] => [RUIN.x + Math.cos(-0.42) * x + Math.sin(-0.42) * z, RUIN.z - Math.sin(-0.42) * x + Math.cos(-0.42) * z];
@@ -425,7 +443,7 @@ const blockers: Blocker[] = [
   ...([[-6.6, -8.4, 1.7], [-5, -9.2, 1], [11.6, 1.6, 1.8], [10.4, 3.2, 1], [12.6, 3.6, 1.2], [-13, 4.6, 1.5], [-11.8, 5.9, 0.85], [4.4, 7.4, 0.9], [5.5, 8, 0.6]] as const).map(([x, z, r0]) => ({ x, z, r: r0 })),
   ...([[-2, 0, 0.8], [2, 0, 0.8], [-3.8, 0.1, 0.6], [-4.8, 0.45, 0.6], [-5.9, 0.85, 0.6], [-7, 1.2, 0.6], [-8.1, 1.6, 0.6], [3.8, 0.2, 0.6], [4.7, 0.8, 0.6], [5.6, 1.5, 0.6], [6.5, 2.1, 0.6], [0.7, 1.9, 0.55], [1.8, 2.7, 0.5], [-0.5, 3.1, 0.45], [3, 3.2, 0.5]] as const).map(([x, z, r0]) => { const [wx, wz] = cross(x, z); return { x: wx, z: wz, r: r0 }; }),
 ];
-const hero = createWalkabout(scene, heightAt, blockers, V(1.5, 0, 3.6));
+const hero = createWalkabout(scene, heightAt, blockers, V(1.5, 0, 3.6), soft);
 
 // ---- Camera: the RTS angle the game already uses, closer in -------------------------
 const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
@@ -435,19 +453,16 @@ function aim(): void {
   camera.position.set(view.focus.x + Math.sin(view.yaw) * flat, view.focus.y + Math.sin(view.tilt) * view.distance, view.focus.z + Math.cos(view.yaw) * flat);
   camera.lookAt(view.focus);
 }
-const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
-const composer = new EffectComposer(renderer, target);
-composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(4, 4), 0.26, 0.5, 1.0));
-composer.addPass(new OutputPass());
+// Render at up to about 1.8 million pixels, and drop further if the machine struggles.
+let quality = 1;
 function resize(): void {
+  const cap = Math.sqrt(1.8e6 / (innerWidth * innerHeight));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, cap) * quality);
   renderer.setSize(innerWidth, innerHeight, false);
-  composer.setPixelRatio(renderer.getPixelRatio());
-  composer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
 }
-addEventListener('resize', resize);
+addEventListener('resize', () => { resize(); renderer.render(scene, camera); });
 resize();
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); view.distance = THREE.MathUtils.clamp(view.distance * (1 + e.deltaY * 0.001), 7, 34); }, { passive: false });
 /** The ground under the pointer. */
@@ -487,6 +502,11 @@ if (params.has('x')) view.focus.set(Number(params.get('x')), 0.8, Number(params.
 const still = params.has('x');
 if (params.has('yaw')) hero.face(Number(params.get('yaw')));
 const label = document.querySelector('#fps')!;
+// Name the graphics chip, so a slow result can be explained.
+const info = renderer.getContext().getExtension('WEBGL_debug_renderer_info');
+const raw = String(renderer.getContext().getParameter(info ? info.UNMASKED_RENDERER_WEBGL : renderer.getContext().RENDERER));
+const chip = /swiftshader|llvmpipe|basic render|software/i.test(raw) ? 'NO GRAPHICS ACCELERATION' : raw.replace(/^ANGLE \((?:[^,]*, )?/, '').replace(/ ?(\(0x|Direct3D|OpenGL|, ).*$/, '').replace(/\)$/, '');
+let slow = 0;
 let frames = 0, since = performance.now(), last = since;
 function draw(now: number): void {
   time.value = now / 1000;
@@ -501,12 +521,22 @@ function draw(now: number): void {
     p.needsUpdate = true;
   }
   aim();
-  composer.render();
+  renderer.render(scene, camera);
   frames += 1;
-  if (now - since > 1000) { label.textContent = `${Math.round((frames * 1000) / (now - since))} fps`; frames = 0; since = now; }
+  if (now - since > 1000) {
+    const fps = Math.round((frames * 1000) / (now - since));
+    label.textContent = `${fps} fps · ${Math.round(quality * 100)}% detail · ${chip}`;
+    // Two slow seconds in a row lower the resolution; it never drops below half.
+    slow = fps < 50 && !params.has('fixed') && document.visibilityState === 'visible' ? slow + 1 : 0;
+    if (slow >= 2 && quality > 0.5) { quality = Math.max(0.5, quality * 0.82); slow = 0; resize(); renderer.render(scene, camera); }
+    frames = 0;
+    since = now;
+  }
   document.body.dataset.frames = String(Number(document.body.dataset.frames ?? 0) + 1);
   requestAnimationFrame(draw);
 }
-THREE.DefaultLoadingManager.onLoad = () => requestAnimationFrame(draw);
+// The scenery never moves, so its shadows are drawn once, when the leaf textures are in.
+renderer.shadowMap.autoUpdate = false;
+THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, GROUND); renderer.shadowMap.needsUpdate = true; requestAnimationFrame(draw); };
 
-Object.assign(window, { looktest: { hero, view, V } });
+Object.assign(window, { looktest: { hero, view, V, renderer, scene, camera, THREE } });
