@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
 import { bakeGround, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
-import { AMBUSH, createAmbush, type Mood } from './ambush.ts';
+import { RULES, createAmbush, type Mood } from './ambush.ts';
 import { sound, toggleMute, wakeSound } from './sound.ts';
 import { createWalkabout, type Blocker } from './walkabout.ts';
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
@@ -447,11 +447,33 @@ const blockers: Blocker[] = [
 ];
 const START = V(1.5, 0, 3.6);
 const hero = createWalkabout(scene, heightAt, blockers, START, soft);
-const ambush = createAmbush(scene, hero, trunks, soft);
+/** Foraging plants: ember-red for bursts, pale green for healing. */
+const herbMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x222222 });
+const herbShapes = new Map<string, THREE.BufferGeometry>(), herbGlow = new Map<string, THREE.MeshBasicMaterial>();
+function herb(kind: 'ember' | 'moss'): THREE.Object3D {
+  const ember = kind === 'ember';
+  if (!herbShapes.has(kind)) {
+    const parts: THREE.BufferGeometry[] = [], leaf = new THREE.Color(0.1, 0.3, 0.2), tip = new THREE.Color(0.45, 0.8, 0.4);
+    for (let i = 0; i < 6; i += 1) parts.push(part(new THREE.ConeGeometry(0.1, 0.62, 5).scale(1, 1, 0.35).translate(0, 0.3, 0).rotateX(0.95).rotateY(i * 1.05), leaf, tip));
+    const heads = ember ? [[0, 0.78, 0, 0.2], [0.2, 0.56, 0.1, 0.14], [-0.17, 0.6, 0.08, 0.13]] : [[0, 0.5, 0, 0.22], [0.24, 0.32, 0.06, 0.15], [-0.2, 0.34, 0.1, 0.16], [0.03, 0.3, 0.24, 0.13]];
+    for (const [x, y, z, q] of heads) {
+      parts.push(part(new THREE.CylinderGeometry(0.025, 0.035, y!, 5).translate(x! * 0.8, y! / 2, z! * 0.8), leaf, tip));
+      if (ember) for (let k = 0; k < 5; k += 1) parts.push(part(new THREE.ConeGeometry(q! * 0.45, q! * 2, 5).translate(0, q!, 0).rotateX(0.55).rotateY(k * 1.257).translate(x!, y! - q! * 0.4, z!), new THREE.Color(1.6, 0.25, 0.05), new THREE.Color(3, 1.5, 0.3)));
+      else parts.push(part(new THREE.SphereGeometry(q!, 9, 7).translate(x!, y!, z!), new THREE.Color(0.1, 0.5, 0.32), new THREE.Color(0.75, 1.7, 1.15)));
+    }
+    herbShapes.set(kind, merge(parts));
+    herbGlow.set(kind, new THREE.MeshBasicMaterial({ map: soft, color: ember ? 0x7a3310 : 0x124a34, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  }
+  const g = new THREE.Group();
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4).rotateX(-Math.PI / 2).translate(0, 0.12, 0), herbGlow.get(kind)!);
+  g.add(new THREE.Mesh(herbShapes.get(kind)!, herbMat), glow);
+  return g;
+}
+const ambush = createAmbush(scene, hero, trunks, soft, herb);
 
 // ---- Camera: the RTS angle the game already uses, closer in -------------------------
 const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
-const view = { distance: 27, yaw: 0, tilt: (56 * Math.PI) / 180, focus: V(0, 0.8, -0.6) };
+const view = { distance: 20, yaw: 0, tilt: (56 * Math.PI) / 180, focus: V(0, 0.8, -0.6) };
 function aim(): void {
   const flat = Math.cos(view.tilt) * view.distance;
   camera.position.set(view.focus.x + Math.sin(view.yaw) * flat, view.focus.y + Math.sin(view.tilt) * view.distance, view.focus.z + Math.cos(view.yaw) * flat);
@@ -480,60 +502,64 @@ function groundAt(e: { clientX: number; clientY: number }): THREE.Vector3 | null
   }
   return null;
 }
-// Click or tap to walk, right-click (or T) to throw, drag to turn the camera.
-let press: { x: number; y: number; button: number; dragged: boolean } | null = null;
+// Keys move, the mouse aims. The camera keeps one angle, as in Warcraft 3.
 const pointer = { clientX: innerWidth / 2, clientY: innerHeight / 2 };
+const held = new Set<string>();
+const dead = () => ambush.state.mood === 'dead' && ambush.state.hurt <= 0;
+function restart(): void { ambush.restart(START); held.clear(); ambush.input.fire = false; }
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); wakeSound(); press = { x: e.clientX, y: e.clientY, button: e.button, dragged: false }; });
+canvas.addEventListener('pointerdown', (e) => {
+  wakeSound();
+  canvas.setPointerCapture(e.pointerId);
+  pointer.clientX = e.clientX;
+  pointer.clientY = e.clientY;
+  if (e.button === 0) ambush.input.fire = true;
+  if (e.button === 2) ambush.pressBurst();
+  e.preventDefault();
+});
+// Pressing the second button while the first is down arrives as a move, not a press.
 canvas.addEventListener('pointermove', (e) => {
   pointer.clientX = e.clientX;
   pointer.clientY = e.clientY;
-  if (!press) return;
-  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) press.dragged = true;
-  if (press.dragged) view.yaw -= e.movementX * 0.005;
+  if (e.button === 2 && e.buttons & 2) ambush.pressBurst();
+  if (e.button === 0) ambush.input.fire = (e.buttons & 1) === 1;
 });
-canvas.addEventListener('pointerup', (e) => {
-  const p = press && !press.dragged ? groundAt(e) : null;
-  if (ambush.state.mood === 'dead') restart();
-  else if (p) { if (press!.button === 2) burstAt(p); else hero.goTo(p); }
-  press = null;
-});
-canvas.addEventListener('pointercancel', () => { press = null; });
-/** A burst pressed during a quick toss waits a moment instead of being lost. */
-let queued: { at: THREE.Vector3; until: number } | null = null;
-function burstAt(p: THREE.Vector3): void {
-  if (!ambush.canBurst()) return;
-  if (hero.busy) { queued = { at: p, until: time.value + 0.7 }; return; }
-  queued = null;
-  hero.throwAt(p);
-  ambush.usedBurst();
-}
-function restart(): void { ambush.restart(START); }
-const held = new Set<string>();
+addEventListener('pointerup', (e) => { if (e.button === 0) ambush.input.fire = false; });
+addEventListener('pointercancel', () => { ambush.input.fire = false; });
 addEventListener('keydown', (e) => {
   const k = e.code;
   wakeSound();
+  if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault();
   if (!e.repeat) {
-    if (ambush.state.mood === 'dead') { if (k === 'KeyR' || k === 'Space') restart(); return; }
-    if (k === 'KeyT') { const p = groundAt(pointer); if (p) burstAt(p); }
-    if ((k === 'KeyQ' || k === 'Space') && ambush.canDodge()) { hero.dodge(); ambush.usedDodge(); }
+    if (dead()) { if (k === 'KeyR' || k === 'Space') restart(); return; }
+    if (k === 'Space') ambush.pressDodge();
+    if (k === 'KeyF') ambush.drink();
+    if (k === 'KeyQ') ambush.pressBurst();
+    if (k === 'KeyE') ambush.input.gather = true;
     if (k === 'KeyM') toggleMute();
+    if (/^(Digit|Numpad)[123]$/.test(k)) ambush.choose(Number(k.slice(-1)) - 1);
   }
-  if (k === 'Space') e.preventDefault();
   held.add(k);
 });
-addEventListener('keyup', (e) => held.delete(e.code));
-addEventListener('blur', () => held.clear());
+addEventListener('keyup', (e) => { held.delete(e.code); if (e.code === 'KeyE') ambush.input.gather = false; });
+addEventListener('blur', () => { held.clear(); ambush.input.fire = ambush.input.gather = false; });
+const on = (...keys: string[]) => Number(keys.some((k) => held.has(k)));
 function steer(): void {
-  const x = Number(held.has('KeyD')) - Number(held.has('KeyA')), z = Number(held.has('KeyS')) - Number(held.has('KeyW'));
+  const x = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), z = on('KeyS', 'ArrowDown') - on('KeyW', 'ArrowUp');
   const l = Math.hypot(x, z) || 1, c = Math.cos(view.yaw), n = Math.sin(view.yaw);
   hero.steer.set((x * c + z * n) / l, (-x * n + z * c) / l);
+  hero.control.sneaking = on('ShiftLeft', 'ShiftRight') === 1;
+  const p = groundAt(pointer);
+  if (p) hero.aim.copy(p);
 }
 
 // ---- HUD ---------------------------------------------------------------------------------
 const el = (id: string) => document.getElementById(id)!;
-const hud = { eye: el('eye'), pupil: el('pupil'), hp: el('hp'), hpText: el('hpText'), foes: el('foes'), burst: el('burst'), dodge: el('dodge'), hurt: el('hurt'), over: el('over'), edge: el('edge') };
-let shown: Mood | null = null, shownHp = -1, shownFoes = -1;
+const hud = { eye: el('eye'), hp: el('hp'), hpText: el('hpText'), foes: el('foes'), burst: el('burst'), burstN: el('burstN'), drink: el('drink'), drinkN: el('drinkN'), dodge: el('dodge'), hurt: el('hurt'), over: el('over'), edge: el('edge'), xp: el('xp'), level: el('level'), pick: el('pick'), cards: el('cards') };
+let shown: Mood | null = null, offered = '';
+const texts = new Map<HTMLElement, string>();
+/** Only touch the page when a value really changes. */
+const put = (e: HTMLElement, v: string) => { if (texts.get(e) !== v) { texts.set(e, v); e.textContent = v; } };
 const edge = new THREE.Vector3();
 /** Points to a Scout who is noticing her from outside the picture. */
 function drawEdge(): void {
@@ -546,47 +572,90 @@ function drawEdge(): void {
   hud.edge.style.transform = `translate(${((x + 1) / 2) * innerWidth}px, ${((1 - y) / 2) * innerHeight}px) rotate(${Math.atan2(-y * innerHeight, x * innerWidth)}rad)`;
   hud.edge.style.color = f.act === 'horn' ? '#ff4a2c' : '#ffd84a';
 }
+function drawCards(): void {
+  const offers = ambush.state.offers, key = offers.map((t) => t.id).join();
+  if (key === offered) return;
+  offered = key;
+  hud.cards.replaceChildren(...offers.map((t, i) => {
+    const b = document.createElement('button'), icon = document.createElement('img'), name = document.createElement('strong'), text = document.createElement('span'), k = document.createElement('b');
+    icon.src = `${import.meta.env.BASE_URL}art/${t.icon}`;
+    icon.alt = '';
+    name.textContent = t.name;
+    text.textContent = t.text;
+    k.textContent = String(i + 1);
+    b.append(k, icon, name, text);
+    b.addEventListener('click', () => ambush.choose(i));
+    return b;
+  }));
+}
+const spot = new THREE.Vector3();
 function drawHud(): void {
   drawEdge();
-  const s = ambush.state, hp = Math.ceil(s.hp);
+  drawCards();
+  const s = ambush.state, before = s.level > 1 ? RULES.levels[s.level - 2]! : 0, next = RULES.levels[s.level - 1] ?? s.xp;
   if (s.mood !== shown) { shown = s.mood; document.body.dataset.mood = s.mood; }
-  if (hp !== shownHp) { shownHp = hp; hud.hp.style.transform = `scaleX(${s.hp / AMBUSH.heroHp})`; hud.hpText.textContent = `${hp} / ${AMBUSH.heroHp}`; }
-  const n = s.mood === 'hunted' || s.mood === 'searching' ? s.hunters : 0;
-  if (n !== shownFoes) { shownFoes = n; hud.foes.textContent = n ? String(n) : ''; }
+  hud.hp.style.transform = `scaleX(${s.hp / s.maxHp})`;
+  put(hud.hpText, `${Math.ceil(s.hp)} / ${s.maxHp}`);
+  hud.xp.style.transform = `scaleX(${Math.min(1, (s.xp - before) / Math.max(1, next - before))})`;
+  put(hud.level, String(s.level));
+  put(hud.foes, s.mood === 'hunted' || s.mood === 'searching' ? String(s.hunters) : '');
   hud.eye.style.setProperty('--open', String(s.mood === 'calm' || s.mood === 'noticed' ? 0.12 + s.attention * 0.88 : s.mood === 'dead' ? 0 : 1));
-  hud.burst.style.setProperty('--wait', String(s.burst / AMBUSH.burst.cooldown));
-  hud.dodge.style.setProperty('--wait', String(s.dodge / AMBUSH.dodge.cooldown));
+  put(hud.burstN, String(s.bursts));
+  put(hud.drinkN, String(s.draughts));
+  hud.burst.style.setProperty('--wait', String(s.bursts < RULES.burst.own ? 1 - s.burstIn : 0));
+  hud.burst.classList.toggle('empty', s.bursts < 1);
+  hud.burst.classList.toggle('nudge', s.hint > 0);
+  hud.drink.classList.toggle('empty', s.draughts < 1);
+  hud.dodge.style.setProperty('--wait', String(s.dodge / (RULES.dodge.cooldown * s.mods.dodge)));
   hud.hurt.style.opacity = String(Math.max(s.hurt * 0.75, s.hp < 45 && s.mood !== 'dead' ? 0.35 + 0.15 * Math.sin(time.value * 6) : 0));
+  hud.pick.style.display = s.picking && s.mood !== 'dead' ? 'grid' : 'none';
+  if (s.picking) {
+    spot.set(s.picking.x, heightAt(s.picking.x, s.picking.z) + 1.5, s.picking.z).project(camera);
+    hud.pick.style.transform = `translate(${((spot.x + 1) / 2) * innerWidth}px, ${((1 - spot.y) / 2) * innerHeight}px)`;
+    hud.pick.style.setProperty('--done', String(s.picking.u));
+  }
 }
-hud.burst.addEventListener('click', () => { const f = ambush.foes.find((o) => o.live); burstAt(f ? V(f.x, 0, f.z) : V(hero.position.x + Math.sin(hero.facing) * 4, 0, hero.position.z + Math.cos(hero.facing) * 4)); });
-hud.dodge.addEventListener('click', () => { if (ambush.canDodge()) { hero.dodge(); ambush.usedDodge(); } });
-hud.over.addEventListener('click', restart);
+hud.burst.addEventListener('click', () => ambush.pressBurst());
+hud.drink.addEventListener('click', () => ambush.drink());
+hud.dodge.addEventListener('click', () => ambush.pressDodge());
+hud.over.addEventListener('click', () => { if (dead()) restart(); });
 
 const params = new URLSearchParams(location.search);
 if (params.has('d')) view.distance = Number(params.get('d'));
 if (params.has('x')) view.focus.set(Number(params.get('x')), 0.8, Number(params.get('z') ?? 0));
 const still = params.has('x');
-if (params.has('yaw')) hero.face(Number(params.get('yaw')));
+if (params.has('yaw')) hero.facing = Number(params.get('yaw'));
 const label = document.querySelector('#fps')!;
 // Name the graphics chip, so a slow result can be explained.
 const info = renderer.getContext().getExtension('WEBGL_debug_renderer_info');
 const raw = String(renderer.getContext().getParameter(info ? info.UNMASKED_RENDERER_WEBGL : renderer.getContext().RENDERER));
 const chip = /swiftshader|llvmpipe|basic render|software/i.test(raw) ? 'NO GRAPHICS ACCELERATION' : raw.replace(/^ANGLE \((?:[^,]*, )?/, '').replace(/ ?(\(0x|Direct3D|OpenGL|, ).*$/, '').replace(/\)$/, '');
 let slow = 0;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let frames = 0, since = performance.now(), last = since;
-function tick(dt: number): void {
-  steer();
-  if (queued && time.value > queued.until) queued = null;
-  if (queued && !hero.busy) burstAt(queued.at);
+const ahead = V(0, 0, 0);
+function tick(dt: number, driven = false): void {
+  if (!driven) steer();
+  // Hit-stop: the world holds its breath, but presses are still heard.
+  const s = ambush.state;
+  if (s.freeze > 0) { s.freeze -= dt; return; }
   hero.update(dt);
-  if (!params.has('peace')) ambush.update(dt, camera);
+  ambush.update(dt, camera);
 }
+/** Stays on her, leaning towards where she runs and where she aims. */
+function follow(dt: number): void {
+  const p = hero.position;
+  ahead.set(hero.velocity.x * 0.26 + THREE.MathUtils.clamp((hero.aim.x - p.x) * 0.16, -1.9, 1.9), 0, hero.velocity.y * 0.26 + THREE.MathUtils.clamp((hero.aim.z - p.z) * 0.16, -1.6, 1.6));
+  lead.lerp(ahead, 1 - Math.exp(-4.5 * dt));
+  view.focus.set(p.x + lead.x, 0.8 + p.y * 0.6, p.z + lead.z - 0.4);
+}
+const lead = V(0, 0, 0);
 function draw(now: number): void {
   time.value = now / 1000;
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   if (!params.has('hold')) tick(dt);
-  if (!still) view.focus.lerp(V(hero.position.x * 0.8, hero.position.y + 0.8, hero.position.z * 0.8 - 1.6), Math.min(1, dt * 2.5));
+  if (!still) follow(dt);
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
   for (const e of embers) {
     const p = e.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -594,7 +663,8 @@ function draw(now: number): void {
     p.needsUpdate = true;
   }
   aim();
-  const jolt = ambush.state.shake ** 2 * 0.9;
+  ambush.state.trauma = Math.max(0, ambush.state.trauma - dt * 1.7);
+  const jolt = calm ? 0 : ambush.state.trauma ** 2 * 0.75;
   camera.position.x += Math.sin(now * 0.09) * jolt;
   camera.position.y += Math.sin(now * 0.12 + 1) * jolt;
   camera.updateMatrixWorld();
@@ -622,6 +692,7 @@ THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, 
   aim();
   renderer.render(scene, camera);
   ambush.foes.forEach((f) => { f.body.root.visible = false; });
+  since = last = performance.now();
   requestAnimationFrame(draw);
 };
 

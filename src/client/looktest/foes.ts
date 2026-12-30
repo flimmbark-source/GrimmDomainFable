@@ -11,7 +11,7 @@ import { texture } from './materials.ts';
 import { merge, smooth } from './shapes.ts';
 
 export type FoeKind = 'scout' | 'thrall' | 'brute';
-export type FoeAct = 'move' | 'attack' | 'horn' | 'dead';
+export type FoeAct = 'move' | 'attack' | 'horn' | 'stagger' | 'dead';
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const NAMES = ['body', 'torso', 'head', 'legL', 'legR', 'armL', 'armR', 'elbowL', 'elbowR', 'prop'] as const;
 type Name = (typeof NAMES)[number];
@@ -195,6 +195,13 @@ export function createFoe(kind: FoeKind, seed: number): FoeBody {
         b.torso.rotation.x -= up * 0.55;
         b.head.rotation.set(-0.35 * up, 0, 0);
         b.torso.scale.setScalar(1 + up * 0.05 * Math.sin(t * 40));
+      } else if (act === 'stagger') {
+        const k = Math.sin(Math.min(1, u) * Math.PI);
+        b.torso.rotation.x -= k * 0.85;
+        b.head.rotation.x -= k * 0.4;
+        b.armL.rotation.set(-0.4 - k * 0.9, 0, -0.18 - k * 1.1);
+        b.armR.rotation.set(-0.4 - k * 0.9, 0, 0.16 + k * 1.1);
+        b.body.position.y += k * 0.1;
       } else if (act === 'dead') {
         const fall = smooth(0, 0.35, u);
         b.body.rotation.x = -fall * 1.45;
@@ -204,7 +211,7 @@ export function createFoe(kind: FoeKind, seed: number): FoeBody {
       }
       api.flash = Math.max(0, api.flash - dt * 6);
       cover.emissive.setRGB(api.flash, api.flash * 0.85, api.flash * 0.6);
-      const squash = api.flash * 0.12;
+      const squash = api.flash * 0.22;
       root.scale.set(scale * (1 + squash), scale * (1 - squash), scale * (1 + squash));
     },
   };

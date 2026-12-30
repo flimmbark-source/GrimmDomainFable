@@ -43,10 +43,16 @@ export const tube = (points: THREE.Vector3[], from: number, to = from, sides = 7
 
 export interface Alchemist {
   root: THREE.Group;
-  /** Advance the animation. `pace` is 0 standing .. 1 at full speed. */
+  /** Advance the animation. `pace` is 0 standing .. 1 at full speed, negative when backing away. */
   update(dt: number, pace: number): void;
-  /** `quick` is the on-the-move toss; `yaw` turns her upper body towards the target. */
-  throwVial(quick?: boolean, yaw?: number): void;
+  /** `rate` speeds the throw up; `yaw` turns her upper body towards the target. */
+  throwVial(rate?: number, yaw?: number): void;
+  /** Sideways lean while strafing, -1..1. */
+  lean: number;
+  /** Bent low, sneaking. 0..1 */
+  crouch: number;
+  /** Reaching down to pick something. 0..1 */
+  gather: number;
   /** Mid-throw, from wind-up to recovery. */
   readonly casting: boolean;
   /** 0 standing .. 1 knocked out. */
@@ -245,22 +251,27 @@ export function createAlchemist(): Alchemist {
     hand: (out) => held.getWorldPosition(out),
     fallen: 0,
     get casting() { return cast >= 0; },
-    throwVial: (quick = false, yaw = 0) => {
+    lean: 0,
+    crouch: 0,
+    gather: 0,
+    throwVial: (rate = 1, yaw = 0) => {
       if (cast >= 0) return;
       cast = 0;
-      castRate = quick ? 1.9 : 1;
+      castRate = rate;
       castYaw = THREE.MathUtils.clamp(yaw, -1.7, 1.7);
     },
     update(dt, pace) {
       t += dt;
-      moving += (pace - moving) * Math.min(1, dt * 9);
-      phase += dt * 6.283 * 2.15 * Math.max(0.35, pace);
+      const amount = Math.abs(pace);
+      moving += (amount - moving) * Math.min(1, dt * 16);
+      phase += dt * 6.283 * 2.15 * Math.max(0.35, amount) * (pace < 0 ? -1 : 1);
       const w = moving, idle = 1 - w;
       const s = Math.sin(phase), c2 = Math.cos(phase * 2), breath = Math.sin(t * 1.9);
       // Waddle: a stout body bounces and rolls over each planted boot.
       body.position.y = w * (0.055 - 0.055 * c2) + idle * breath * 0.004;
       body.rotation.z = w * s * 0.085;
-      body.rotation.x = w * 0.13;
+      body.rotation.x = w * (pace < 0 ? -0.08 : 0.15) + api.crouch * 0.2;
+      body.rotation.z += -api.lean * 0.16;
       legs.forEach((leg, i) => {
         const p = phase + (i ? Math.PI : 0);
         leg.rotation.x = -w * Math.sin(p) * 0.85;
@@ -270,6 +281,7 @@ export function createAlchemist(): Alchemist {
       lag.value += (w - lag.value) * Math.min(1, dt * 6);
       torso.scale.set(1, 1 + idle * breath * 0.012, 1 + idle * breath * 0.018);
       torso.rotation.set(0.06 + w * 0.05, w * s * 0.14, -w * s * 0.04);
+      torso.rotation.x += api.crouch * 0.28 + api.gather * 0.75;
       // Idle: she studies the vial, then checks over her shoulder.
       const glance = Math.sin(t * 0.55) > 0.72 ? 1 : 0;
       twist += (glance - twist) * Math.min(1, dt * 5);

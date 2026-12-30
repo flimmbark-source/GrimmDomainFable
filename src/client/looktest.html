@@ -7,7 +7,7 @@
     <link rel="icon" href="data:," />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #060b10; }
-      canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+      canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
       #vignette { position: fixed; inset: 0; pointer-events: none;
         background: radial-gradient(ellipse at 50% 48%, transparent 48%, rgba(3, 7, 14, 0.72) 100%); }
       #fps { position: fixed; right: 12px; top: 10px; pointer-events: none; color: #9fb0b0;
@@ -37,7 +37,27 @@
       .slot:focus-visible { outline: 3px solid #ffe39a; }
       .slot img { width: 100%; height: 100%; object-fit: contain; display: block; }
       .slot::after { content: ''; position: absolute; inset: 0; background: conic-gradient(rgba(5, 6, 10, 0.78) calc(var(--wait, 0) * 360deg), transparent 0); transform: scaleX(-1); }
-      .slot b { position: absolute; left: 3px; top: 1px; z-index: 1; color: #ffe9b0; font: bold 14px/1.1 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+      .slot i { position: absolute; right: 4px; bottom: 1px; z-index: 1; color: #fff; font: bold 17px/1.1 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 4px #000; }
+      .slot:not(.empty)::after { opacity: 0.45; }
+      .slot.empty img { filter: grayscale(1) brightness(0.55); }
+      .slot.nudge { border-color: #ff5a34; box-shadow: 0 0 12px #ff5a34; }
+      #level { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border: 2px solid #8c6f42; border-radius: 50%; background: radial-gradient(#2f6a5e, #10231f); color: #d9fff2; font: bold 17px/1 Georgia, serif; }
+      #vitals { display: grid; gap: 4px; }
+      #xpBar { height: 8px; border: 1px solid #100b07; border-radius: 4px; background: #0d1d1a; overflow: hidden; }
+      #xp { height: 100%; transform-origin: 0 50%; background: linear-gradient(#8ff5d8, #2ea88c); transition: transform 0.2s; }
+      /* Foraging prompt: a key that fills as you hold it */
+      #pick { position: fixed; left: -22px; top: -22px; width: 44px; height: 44px; display: none; place-items: center; pointer-events: none; border-radius: 50%;
+        background: conic-gradient(#ffe08a calc(var(--done, 0) * 360deg), rgba(20, 14, 9, 0.85) 0); }
+      #pick b { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #2a1e14; border: 2px solid #8c6f42; color: #ffe9b0; font: bold 18px/1 Georgia, serif; }
+      /* Talents */
+      #cards { position: fixed; left: 50%; top: 25%; transform: translate(-50%, -50%); display: flex; gap: 14px; }
+      #cards button { position: relative; width: 168px; padding: 16px 12px 14px; display: grid; justify-items: center; gap: 7px; border: 3px solid #8c6f42; border-radius: 10px; cursor: pointer;
+        background: linear-gradient(#46362a, #1f1610); color: #f4e3c4; font: 15px/1.25 Georgia, serif; box-shadow: 0 0 0 2px #15100b, 0 8px 24px rgba(0, 0, 0, 0.65); transition: transform 0.12s, border-color 0.12s; }
+      #cards button:hover, #cards button:focus-visible { transform: translateY(-6px) scale(1.04); border-color: #ffe08a; outline: 0; }
+      #cards img { width: 64px; height: 64px; object-fit: contain; } #cards strong { font-size: 19px; color: #ffe08a; }
+      #cards b { position: absolute; left: 9px; top: 6px; font-size: 17px; color: #ffe9b0; }
+      @media (max-width: 600px) { #cards { gap: 6px; } #cards button { width: 30vw; padding: 26px 4px 10px; font-size: 13px; } #cards strong { font-size: 15px; } }
+      .slot b { position: absolute; left: 3px; top: 1px; z-index: 1; color: #ffe9b0; font: bold 12px/1.2 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
       #keys { position: fixed; left: 12px; bottom: 12px; pointer-events: none; color: #a9b8b4; max-width: calc(50vw - 240px);
         font: 13px/1.45 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
       @media (max-width: 1000px) { #keys { display: none; } }
@@ -53,12 +73,16 @@
     <div id="hurt"></div>
     <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div></div>
     <div id="edge"><svg viewBox="-20 -20 40 40" width="46" height="46"><path d="M16 0 L-10 -13 L-4 0 L-10 13Z" fill="currentColor" stroke="#140808" stroke-width="3" stroke-linejoin="round"/></svg></div>
+    <div id="pick"><b>E</b></div>
+    <div id="cards"></div>
     <div id="bar">
-      <div id="health"><div id="hp"></div><div id="hpText"></div></div>
-      <button class="slot" id="burst" aria-label="Throw a burst vial"><img src="/art/items/firepot.svg" alt=""><b>T</b></button>
-      <button class="slot" id="dodge" aria-label="Dodge"><img src="/art/player-hud/evade.webp" alt=""><b>Q</b></button>
+      <div id="level">1</div>
+      <div id="vitals"><div id="health"><div id="hp"></div><div id="hpText"></div></div><div id="xpBar"><div id="xp"></div></div></div>
+      <button class="slot" id="burst" tabindex="-1" aria-label="Throw a burst vial"><img src="/art/items/firepot.svg" alt=""><b>RMB</b><i id="burstN"></i></button>
+      <button class="slot" id="drink" tabindex="-1" aria-label="Drink a healing draught"><img src="/art/items/tonic.svg" alt=""><b>F</b><i id="drinkN"></i></button>
+      <button class="slot" id="dodge" tabindex="-1" aria-label="Dodge"><img src="/art/player-hud/evade.webp" alt=""><b>Space</b></button>
     </div>
-    <div id="keys">WASD or click: move<br>Right-click or T: burst vial<br>Q: dodge · M: mute<br>Drag: turn · Wheel: zoom</div>
+    <div id="keys">WASD: move · Shift: sneak<br>Mouse: aim · LMB: throw<br>RMB: burst · Space: dodge<br>E: gather · F: drink · M: mute</div>
     <div id="fps"></div>
     <button id="over"><strong>Slain</strong><span>R: rise again</span></button>
     <script type="module" src="./looktest/main.ts"></script>

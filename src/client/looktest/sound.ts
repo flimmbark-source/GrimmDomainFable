@@ -51,5 +51,13 @@ export const sound = {
   slam: () => { note('sine', 95, 32, 0, 0.45, 0.7); noise(0.3, 0.5, 80, 300); },
   die: () => note('sawtooth', 190, 55, 0, 0.4, 0.14, 800),
   drum: (strong: boolean) => { note('sine', strong ? 92 : 74, 40, 0, 0.26, strong ? 0.5 : 0.3); },
+  throwBig: () => noise(0.22, 0.22, 500, 1600),
+  dodge: () => noise(0.2, 0.26, 900, 2600),
+  pick: () => { note('triangle', 520, 780, 0, 0.12, 0.16); note('triangle', 780, 1040, 0.08, 0.16, 0.14); },
+  mote: (n: number) => note('sine', 640 + (n % 8) * 70, 720 + (n % 8) * 70, 0, 0.09, 0.06),
+  drink: () => { for (const i of [0, 1, 2]) note('sine', 240 + i * 90, 340 + i * 90, i * 0.09, 0.1, 0.2); },
+  level: () => { [392, 494, 587, 784].forEach((f, i) => note('triangle', f, f, i * 0.09, 0.5, 0.16)); },
+  empty: () => note('square', 120, 100, 0, 0.08, 0.1, 500),
+  swing: () => noise(0.12, 0.12, 700, 1500),
   safe: () => { note('triangle', 294, 294, 0, 0.7, 0.14); note('triangle', 440, 440, 0.22, 1.1, 0.14); },
 };
