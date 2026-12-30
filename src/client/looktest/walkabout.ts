@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { createAlchemist } from './alchemist.ts';
 
 export interface Blocker { x: number; z: number; r: number; /** Too low to hide behind. */ low?: boolean }
-export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
+export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** Checked along the flight; return a point to burst there. */ touch?: (from: THREE.Vector3, to: THREE.Vector3) => THREE.Vector3 | null; /** A second vial, thrown together with the first. */ also?: () => THREE.Vector3; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
 interface Vial { mesh: THREE.Mesh; toss: Toss; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
 
 /** Movement numbers, in metres and seconds. */
@@ -124,21 +124,24 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
       if (her.released && toss) {
         let glow = glows.get(toss.colour);
         if (!glow) glows.set(toss.colour, (glow = new THREE.MeshBasicMaterial({ color: toss.colour })));
-        const mesh = new THREE.Mesh(vialShape, glow);
-        mesh.scale.setScalar(toss.size);
-        const from = her.hand(new THREE.Vector3()), to = toss.at().clone();
-        mesh.position.copy(from);
-        scene.add(mesh);
-        vials.push({ mesh, toss, from, to, age: 0, time: Math.max(0.07, from.distanceTo(to) / toss.speed) });
+        const from = her.hand(new THREE.Vector3());
+        for (const aimAt of toss.also ? [toss.at, toss.also] : [toss.at]) {
+          const mesh = new THREE.Mesh(vialShape, glow), to = aimAt().clone();
+          mesh.scale.setScalar(toss.size);
+          mesh.position.copy(from);
+          scene.add(mesh);
+          vials.push({ mesh, toss, from: from.clone(), to, age: 0, time: Math.max(0.07, from.distanceTo(to) / toss.speed) });
+        }
         toss = null;
       } else if (toss && !her.casting) toss = null;
       for (const v of [...vials]) {
         v.age += dt;
         const u = Math.min(1, v.age / v.time);
-        v.to.copy(v.toss.at());
+        const was = v.mesh.position.clone();
         v.mesh.position.lerpVectors(v.from, v.to, u);
         v.mesh.position.y += Math.sin(u * Math.PI) * v.toss.arc * v.from.distanceTo(v.to);
-        if (u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); v.toss.land(v.to); }
+        const struck = v.toss.touch?.(was, v.mesh.position) ?? null;
+        if (struck || u >= 1) { scene.remove(v.mesh); vials.splice(vials.indexOf(v), 1); v.toss.land(struck ?? v.to); }
       }
       ring.position.set(p.x, p.y + 0.06, p.z);
       shadow.position.set(p.x, p.y + 0.05, p.z);

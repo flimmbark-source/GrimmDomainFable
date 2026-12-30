@@ -12,7 +12,7 @@ import type { Walkabout } from './walkabout.ts';
 /** Every number here is a guess to tune by playing. */
 export const RULES = {
   hp: 150, regen: 6,
-  shot: { range: 8.5, every: 0.48, damage: 22, splash: 1.1, share: 0.5, sneakAttack: 3 },
+  shot: { range: 10, every: 0.38, assist: 0.13, damage: 22, splash: 1.1, share: 0.5, sneakAttack: 3 },
   burst: { range: 9, radius: 2.7, damage: 60, push: 9, refill: 5, own: 2, carry: 6 },
   draught: { heal: 55, start: 1, carry: 3 },
   dodge: { cooldown: 1.1 },
@@ -43,7 +43,7 @@ export const TALENTS: Talent[] = [
   { id: 'glass', name: 'Hot Glass', text: '+10 vial damage', icon: 'items/firepot.svg', apply: (m) => { m.damage += 10; } },
   { id: 'hands', name: 'Quick Hands', text: '+30% throw speed', icon: 'items/quickhand_charm.svg', apply: (m) => { m.haste *= 1.3; } },
   { id: 'splash', name: 'Wide Splash', text: '+70% splash size', icon: 'items/smoke.svg', apply: (m) => { m.splash *= 1.7; } },
-  { id: 'twin', name: 'Twin Vials', text: 'Throw at 2 enemies', icon: 'items/throwing_knife.svg', apply: (m) => { m.twin = true; } },
+  { id: 'twin', name: 'Twin Vials', text: 'Throw 2 vials at once', icon: 'items/throwing_knife.svg', apply: (m) => { m.twin = true; } },
   { id: 'boom', name: 'Big Burst', text: '+40% burst size', icon: 'items/flash_powder.svg', apply: (m) => { m.burstSize *= 1.4; } },
   { id: 'brew', name: 'Fast Brew', text: 'Bursts refill 40% faster', icon: 'items/candle.svg', apply: (m) => { m.refill *= 0.6; } },
   { id: 'feet', name: 'Light Feet', text: '+12% run speed', icon: 'items/courier_boots.svg', apply: (m) => { m.speed *= 1.12; } },
@@ -310,46 +310,49 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     }
   }
 
+  const wrap = (a: number) => THREE.MathUtils.euclideanModulo(a + Math.PI, Math.PI * 2) - Math.PI;
   // ---- Her attacks -----------------------------------------------------------------------------------------
   const GREEN = new THREE.Color(0.55, 1.9, 0.35), ORANGE = new THREE.Color(2.2, 1.0, 0.25);
-  const chest = (f: Foe, out: THREE.Vector3) => out.set(f.x, heightAt(f.x, f.z) + KINDS[f.kind].height * 0.6, f.z);
-  /** Prefer whoever is closest to the cursor, among those close to her. */
-  function pick(skip: Foe | null): Foe | null {
-    let best: Foe | null = null, score = 1e9;
-    for (const f of foes) {
-      if (!alive(f) || f === skip || f.rise < 0.5) continue;
-      const d = Math.hypot(f.x - hero.position.x, f.z - hero.position.z);
-      if (d > RULES.shot.range || !sees(f.x, f.z, RULES.shot.range + 1)) continue;
-      const s = d + Math.hypot(f.x - hero.aim.x, f.z - hero.aim.z) * 0.55 - (d < 2 ? 2.5 : 0) - (f.act === 'horn' ? 6 : 0);
-      if (s < score) { score = s; best = f; }
-    }
-    return best;
-  }
   function splashAt(p: THREE.Vector3, main: Foe | null, damage: number): void {
     const radius = RULES.shot.splash * state.mods.splash;
     if (main) hurtFoe(main, damage, hero.position.x, hero.position.z, 3.2, damage >= 60);
     for (const f of foes) if (f !== main && alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) hurtFoe(f, main ? damage * RULES.shot.share : damage, p.x, p.z, 2.4, false);
     if (!main) { fx.burst(p.x, p.y + 0.2, p.z, 0x9dff5a, 5, 3); sound.hit(); }
   }
-  function shoot(): void {
-    const manual = input.fire, hidden = state.mood === 'calm' || state.mood === 'noticed';
-    if (!manual && (state.mood !== 'hunted' || !alarmed)) return; // stopping the horn is hers to do
-    let mark = pick(null);
-    // Holding fire goes where you point, snapping gently to someone near the cursor.
-    if (manual && mark && Math.hypot(mark.x - hero.aim.x, mark.z - hero.aim.z) > 1.6) mark = foes.filter((f) => alive(f) && Math.hypot(f.x - hero.aim.x, f.z - hero.aim.z) < 1.6)[0] ?? null;
-    if (!manual && !mark) return;
-    const damage = (RULES.shot.damage + state.mods.damage) * (hidden ? RULES.shot.sneakAttack : 1), target = mark, spot = new THREE.Vector3(), rate = 2.5 * state.mods.haste;
-    if (target) chest(target, spot);
-    else {
-      const d = Math.min(RULES.shot.range, Math.hypot(hero.aim.x - hero.position.x, hero.aim.z - hero.position.z)), a = Math.atan2(hero.aim.x - hero.position.x, hero.aim.z - hero.position.z);
-      spot.set(hero.position.x + Math.sin(a) * d, 0, hero.position.z + Math.cos(a) * d);
-      spot.y = heightAt(spot.x, spot.z) + 0.15;
+  /** The first enemy a vial passes close to on this stretch of its flight. */
+  function inPath(a: THREE.Vector3, b: THREE.Vector3): Foe | null {
+    const lx = b.x - a.x, lz = b.z - a.z, ll = lx * lx + lz * lz || 1e-6;
+    let first: Foe | null = null, soonest = 2;
+    for (const f of foes) {
+      if (!alive(f) || f.rise < 0.4) continue;
+      const u = THREE.MathUtils.clamp(((f.x - a.x) * lx + (f.z - a.z) * lz) / ll, 0, 1);
+      if (Math.hypot(a.x + lx * u - f.x, a.z + lz * u - f.z) < KINDS[f.kind].radius + 0.28 && u < soonest) { soonest = u; first = f; }
     }
-    const second = state.mods.twin && target ? pick(target) : null;
-    const ok = hero.toss({ at: () => (target && target.live ? chest(target, spot) : spot), rate, speed: 26, arc: 0.05, size: 0.85, colour: GREEN, land: (p) => {
-      splashAt(p, target && alive(target) ? target : null, damage);
-      if (second && alive(second)) { fx.burst(p.x, p.y, p.z, 0x9dff5a, 4, 4); splashAt(chest(second, new THREE.Vector3()), second, damage * 0.8); }
-    } });
+    return first;
+  }
+  /** Her only basic attack, and only while the player holds it: straight where they point. */
+  function shoot(): void {
+    if (!input.fire) return;
+    const from = hero.position, hidden = state.mood === 'calm' || state.mood === 'noticed';
+    let yaw = Math.atan2(hero.aim.x - from.x, hero.aim.z - from.z), nearest = RULES.shot.assist;
+    // A nudge for near misses, no more than a few degrees.
+    for (const f of foes) {
+      const d = Math.hypot(f.x - from.x, f.z - from.z), off = wrap(Math.atan2(f.x - from.x, f.z - from.z) - yaw);
+      if (alive(f) && d < RULES.shot.range && Math.abs(off) < Math.abs(nearest) && sees(f.x, f.z, RULES.shot.range)) nearest = off;
+    }
+    if (nearest !== RULES.shot.assist) yaw += nearest;
+    const aimed = (turn: number) => {
+      const dx = Math.sin(yaw + turn), dz = Math.cos(yaw + turn), d = Math.max(0.6, reachOf(from.x, from.z, dx, dz, RULES.shot.range)), p = new THREE.Vector3(from.x + dx * d, 0, from.z + dz * d);
+      p.y = heightAt(p.x, p.z) + 0.7;
+      return () => p;
+    };
+    const damage = (RULES.shot.damage + state.mods.damage) * (hidden ? RULES.shot.sneakAttack : 1), twin = state.mods.twin;
+    let target: Foe | null = null;
+    const ok = hero.toss({
+      at: aimed(twin ? -0.09 : 0), ...(twin ? { also: aimed(0.09) } : {}), rate: 2.9 * state.mods.haste, speed: 24, arc: 0, size: 0.95, colour: GREEN,
+      touch: (a, b) => { target = inPath(a, b); return target ? new THREE.Vector3(target.x, heightAt(target.x, target.z) + KINDS[target.kind].height * 0.55, target.z) : null; },
+      land: (p) => { const main = target; target = null; splashAt(p, main && alive(main) ? main : null, damage); },
+    });
     if (ok) { shotIn = RULES.shot.every / state.mods.haste; sound.swing(); }
   }
   const burstSpot = new THREE.Vector3();
@@ -433,7 +436,6 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     f.pushX *= Math.exp(-8 * dt);
     f.pushZ *= Math.exp(-8 * dt);
   }
-  const wrap = (a: number) => THREE.MathUtils.euclideanModulo(a + Math.PI, Math.PI * 2) - Math.PI;
   const face = (f: Foe, yaw: number, dt: number, rate: number) => { f.yaw += wrap(yaw - f.yaw) * Math.min(1, dt * rate); };
   const HAUNTS = [[-1.6, 5.4], [6.4, -4], [-9, 9], [3.4, 2.2], [0, -5], [-3, -5.6], [9, -9]] as const;
 
