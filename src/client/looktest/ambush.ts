@@ -362,7 +362,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   function burst(): boolean {
     if (state.bursts < 1) return false;
     const spot = aimBurst(new THREE.Vector3());
-    if (!hero.toss({ at: () => spot, rate: 1.9, speed: 17, arc: 0.2, size: 1.5, colour: ORANGE, land: (p) => {
+    if (!hero.toss({ at: () => spot, rate: 1.9, speed: 17, arc: 0.2, size: 1.5, colour: ORANGE, cutIn: true, land: (p) => {
       const radius = RULES.burst.radius * state.mods.burstSize;
       fx.ring(p.x, p.z, radius, 0xffa03a);
       fx.burst(p.x, p.y + 0.3, p.z, 0xffa03a, 22, 7);
@@ -510,7 +510,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   const m4 = new THREE.Matrix4(), at = new THREE.Vector3(), size = new THREE.Vector3(), flat = new THREE.Quaternion(), side = new THREE.Vector3();
   return {
     state, foes, scout, input, herbs,
-    pressBurst(): void { if (state.bursts < 1) { sound.empty(); state.hint = 1; } else buffer.burst = 0.25; },
+    pressBurst(): void { if (state.bursts < 1) { sound.empty(); state.hint = 1; } else buffer.burst = 0.35; },
     pressDodge(): void { buffer.dodge = 0.2; },
     drink(): void {
       if (state.mood === 'dead') return;

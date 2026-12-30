@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { createAlchemist } from './alchemist.ts';
 
 export interface Blocker { x: number; z: number; r: number; /** Too low to hide behind. */ low?: boolean }
-export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color }
+export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
 interface Vial { mesh: THREE.Mesh; toss: Toss; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
 
 /** Movement numbers, in metres and seconds. */
@@ -63,14 +63,14 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
     get throwing() { return toss !== null || her.casting; },
     /** Never stops her feet. Returns false if her hands are full. */
     toss(t: Toss): boolean {
-      if (toss || her.casting || control.down || dash.left > 0) return false;
+      if (toss || (her.casting && !t.cutIn) || control.down || dash.left > 0) return false;
       toss = t;
-      her.throwVial(t.rate, wrap(yawTo(t.at()) - facing));
+      her.throwVial(t.rate, wrap(yawTo(t.at()) - facing), t.cutIn);
       return true;
     },
     dodge(): boolean {
       if (dash.left > 0 || control.down) return false;
-      const way = steer.lengthSq() > 0 ? steer : new THREE.Vector2(Math.sin(facing), Math.cos(facing));
+      const way = steer.lengthSq() > 0 ? steer.clone().normalize() : new THREE.Vector2(Math.sin(facing), Math.cos(facing));
       Object.assign(dash, { x: way.x, z: way.y, left: MOVE.dodgeTime, safe: MOVE.safeTime });
       return true;
     },

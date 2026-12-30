@@ -54,6 +54,9 @@
       #cards button { position: relative; width: 168px; padding: 16px 12px 14px; display: grid; justify-items: center; gap: 7px; border: 3px solid #8c6f42; border-radius: 10px; cursor: pointer;
         background: linear-gradient(#46362a, #1f1610); color: #f4e3c4; font: 15px/1.25 Georgia, serif; box-shadow: 0 0 0 2px #15100b, 0 8px 24px rgba(0, 0, 0, 0.65); transition: transform 0.12s, border-color 0.12s; }
       #cards button:hover, #cards button:focus-visible { transform: translateY(-6px) scale(1.04); border-color: #ffe08a; outline: 0; }
+      [data-device='pad'] #cards button.chosen { transform: translateY(-8px) scale(1.07); border-color: #ffe08a; box-shadow: 0 0 0 2px #15100b, 0 0 22px rgba(255, 224, 138, 0.55); }
+      [data-device='pad'] canvas { cursor: none; }
+      [data-device='pad'] #cards button > b { display: none; }
       #cards img { width: 64px; height: 64px; object-fit: contain; } #cards strong { font-size: 19px; color: #ffe08a; }
       #cards b { position: absolute; left: 9px; top: 6px; font-size: 17px; color: #ffe9b0; }
       @media (max-width: 600px) { #cards { gap: 6px; } #cards button { width: 30vw; padding: 26px 4px 10px; font-size: 13px; } #cards strong { font-size: 15px; } }

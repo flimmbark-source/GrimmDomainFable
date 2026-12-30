@@ -46,7 +46,7 @@ export interface Alchemist {
   /** Advance the animation. `pace` is 0 standing .. 1 at full speed, negative when backing away. */
   update(dt: number, pace: number): void;
   /** `rate` speeds the throw up; `yaw` turns her upper body towards the target. */
-  throwVial(rate?: number, yaw?: number): void;
+  throwVial(rate?: number, yaw?: number, cutIn?: boolean): void;
   /** Sideways lean while strafing, -1..1. */
   lean: number;
   /** Bent low, sneaking. 0..1 */
@@ -254,8 +254,8 @@ export function createAlchemist(): Alchemist {
     lean: 0,
     crouch: 0,
     gather: 0,
-    throwVial: (rate = 1, yaw = 0) => {
-      if (cast >= 0) return;
+    throwVial: (rate = 1, yaw = 0, cutIn = false) => {
+      if (cast >= 0 && !cutIn) return;
       cast = 0;
       castRate = rate;
       castYaw = THREE.MathUtils.clamp(yaw, -1.7, 1.7);

@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
 import { bakeGround, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
 import { RULES, createAmbush, type Mood } from './ambush.ts';
+import { BUTTON, createPad, type PadState } from './pad.ts';
 import { sound, toggleMute, wakeSound } from './sound.ts';
 import { createWalkabout, type Blocker } from './walkabout.ts';
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
@@ -524,10 +525,13 @@ canvas.addEventListener('pointermove', (e) => {
   if (e.button === 2 && e.buttons & 2) ambush.pressBurst();
   if (e.button === 0) ambush.input.fire = (e.buttons & 1) === 1;
 });
+addEventListener('mousemove', (e) => { if (Math.hypot(e.movementX, e.movementY) > 3) useDevice('keys'); });
+addEventListener('pointerdown', () => useDevice('keys'));
 addEventListener('pointerup', (e) => { if (e.button === 0) ambush.input.fire = false; });
 addEventListener('pointercancel', () => { ambush.input.fire = false; });
 addEventListener('keydown', (e) => {
   const k = e.code;
+  useDevice('keys');
   wakeSound();
   if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault();
   if (!e.repeat) {
@@ -544,7 +548,85 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => { held.delete(e.code); if (e.code === 'KeyE') ambush.input.gather = false; });
 addEventListener('blur', () => { held.clear(); ambush.input.fire = ambush.input.gather = false; });
 const on = (...keys: string[]) => Number(keys.some((k) => held.has(k)));
+
+// ---- Controller ------------------------------------------------------------------------------
+const pad = createPad();
+let device: 'keys' | 'pad' = 'keys', chosen = 0, tilted = 0, felt = 0, told = false;
+const LABELS = {
+  keys: { burst: 'RMB', drink: 'F', dodge: 'Space', pick: 'E', again: 'R', keys: ['WASD: move · Shift: sneak', 'Mouse: aim · LMB: throw', 'RMB: burst · Space: dodge', 'E: gather · F: drink · M: mute'] },
+  xbox: { burst: 'RB', drink: 'Y', dodge: 'A', pick: 'X', again: 'A', keys: ['Left stick: move · LT: sneak', 'Right stick: aim · RT: throw', 'RB: burst · A: dodge', 'X: gather · Y: drink'] },
+  playstation: { burst: 'R1', drink: '△', dodge: '✕', pick: '□', again: '✕', keys: ['Left stick: move · L2: sneak', 'Right stick: aim · R2: throw', 'R1: burst · ✕: dodge', '□: gather · △: drink'] },
+};
+/** On-screen prompts follow whatever was touched last. */
+function useDevice(next: 'keys' | 'pad'): void {
+  if (device === next) return;
+  device = next;
+  document.body.dataset.device = next;
+  const l = next === 'pad' ? LABELS[pad.style] : LABELS.keys, set = (q: string, v: string) => { document.querySelector(q)!.textContent = v; };
+  set('#burst b', l.burst);
+  set('#drink b', l.drink);
+  set('#dodge b', l.dodge);
+  set('#pick b', l.pick);
+  set('#over span', `${l.again}: rise again`);
+  document.querySelector('#keys')!.replaceChildren(...l.keys.flatMap((t) => [document.createTextNode(t), document.createElement('br')]));
+  ambush.input.fire = ambush.input.gather = false;
+  held.clear();
+}
+/** Stick aim: the direction is hers, the distance snaps to an enemy roughly in line. */
+const stickAim = V(0, 0, 1);
+function aimPad(p: PadState, turnX: (x: number, y: number) => number, turnZ: (x: number, y: number) => number): void {
+  const h = hero.position, pull = Math.hypot(p.aim.x, p.aim.y);
+  const foes = ambush.foes.filter((f) => f.live && f.act !== 'dead').map((f) => ({ f, d: Math.hypot(f.x - h.x, f.z - h.z) })).filter((o) => o.d < RULES.burst.range + 0.5);
+  let far = 5;
+  if (pull > 0.15) {
+    stickAim.set(turnX(p.aim.x, p.aim.y), 0, turnZ(p.aim.x, p.aim.y)).normalize();
+    far = 2.5 + pull * 6;
+    let best = 0.93; // about 21 degrees either side
+    for (const { f, d } of foes) {
+      const inLine = ((f.x - h.x) * stickAim.x + (f.z - h.z) * stickAim.z) / (d || 1);
+      if (inLine > best) { best = inLine; far = d; }
+    }
+  } else if (foes.length && ambush.state.mood === 'hunted') {
+    // Hands off the stick: point at the thick of them, so a burst is never wasted.
+    let most = -1, pickX = 0, pickZ = 0;
+    for (const { f, d } of foes) {
+      const n = foes.filter((o) => Math.hypot(o.f.x - f.x, o.f.z - f.z) < RULES.burst.radius).length - d * 0.12;
+      if (n > most) { most = n; pickX = f.x; pickZ = f.z; }
+    }
+    hero.aim.set(pickX, 0, pickZ);
+    return;
+  } else if (hero.steer.lengthSq() > 0.02) stickAim.set(hero.steer.x, 0, hero.steer.y).normalize();
+  hero.aim.set(h.x + stickAim.x * far, 0, h.z + stickAim.z * far);
+}
+/** Returns true when the controller is in charge this frame. */
+function readPad(): boolean {
+  const p = pad.read();
+  if (pad.blocked && !told) { told = true; document.querySelector('#keys')!.append('Controller: blocked in this window'); }
+  if (!p) { if (device === 'pad') useDevice('keys'); return false; }
+  if (p.active) { useDevice('pad'); wakeSound(); }
+  if (device !== 'pad') return false;
+  if (dead()) { if (p.pressed(BUTTON.a) || p.pressed(BUTTON.start)) restart(); hero.steer.set(0, 0); return true; }
+  const c = Math.cos(view.yaw), n = Math.sin(view.yaw), X = (x: number, y: number) => x * c + y * n, Z = (x: number, y: number) => -x * n + y * c;
+  const offers = ambush.state.offers.length;
+  hero.steer.set(X(p.move.x, p.move.y), Z(p.move.x, p.move.y));
+  hero.control.sneaking = p.held(BUTTON.lt);
+  ambush.input.fire = p.held(BUTTON.rt);
+  ambush.input.gather = p.held(BUTTON.x);
+  if (p.pressed(BUTTON.rb)) ambush.pressBurst();
+  if (p.pressed(BUTTON.y)) ambush.drink();
+  if (offers) { // choosing a talent: d-pad or right stick to move, A to take
+    const lean = p.held(BUTTON.right) || p.aim.x > 0.6 ? 1 : p.held(BUTTON.left) || p.aim.x < -0.6 ? -1 : 0;
+    if (lean && lean !== tilted) chosen = (chosen + lean + offers) % offers;
+    tilted = lean;
+    chosen = Math.min(chosen, offers - 1);
+    if (p.held(BUTTON.left) || p.held(BUTTON.right)) hero.steer.set(0, 0);
+    if (p.pressed(BUTTON.a)) { ambush.choose(chosen); chosen = 0; }
+  } else if (p.pressed(BUTTON.a)) ambush.pressDodge();
+  aimPad(p, X, Z);
+  return true;
+}
 function steer(): void {
+  if (readPad()) return;
   const x = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), z = on('KeyS', 'ArrowDown') - on('KeyW', 'ArrowUp');
   const l = Math.hypot(x, z) || 1, c = Math.cos(view.yaw), n = Math.sin(view.yaw);
   hero.steer.set((x * c + z * n) / l, (-x * n + z * c) / l);
@@ -608,6 +690,7 @@ function drawHud(): void {
   hud.drink.classList.toggle('empty', s.draughts < 1);
   hud.dodge.style.setProperty('--wait', String(s.dodge / (RULES.dodge.cooldown * s.mods.dodge)));
   hud.hurt.style.opacity = String(Math.max(s.hurt * 0.75, s.hp < 45 && s.mood !== 'dead' ? 0.35 + 0.15 * Math.sin(time.value * 6) : 0));
+  if (device === 'pad') [...hud.cards.children].forEach((card, i) => card.classList.toggle('chosen', i === chosen));
   hud.pick.style.display = s.picking && s.mood !== 'dead' ? 'grid' : 'none';
   if (s.picking) {
     spot.set(s.picking.x, heightAt(s.picking.x, s.picking.z) + 1.5, s.picking.z).project(camera);
@@ -641,6 +724,9 @@ function tick(dt: number, driven = false): void {
   if (s.freeze > 0) { s.freeze -= dt; return; }
   hero.update(dt);
   ambush.update(dt, camera);
+  // Feel in the hands whatever shakes the screen.
+  if (device === 'pad' && s.trauma > felt + 0.12) pad.rumble(s.trauma * 0.9, 90 + s.trauma * 160);
+  felt = s.trauma;
 }
 /** Stays on her, leaning towards where she runs and where she aims. */
 function follow(dt: number): void {
