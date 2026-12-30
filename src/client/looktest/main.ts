@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
 import { bakeGround, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
 import { RULES, createAmbush, type Mood } from './ambush.ts';
+import { createLock } from './lock.ts';
 import { createMixer } from './mixer.ts';
 import { HERB_KINDS, MORTAR_ICON, POTIONS, SLOTS, potionIcon, type HerbKind, type Slot } from './potions.ts';
 import { BUTTON, createPad, type PadState } from './pad.ts';
@@ -540,23 +541,28 @@ const pointer = { clientX: innerWidth / 2, clientY: innerHeight / 2 };
 const held = new Set<string>();
 const dead = () => ambush.state.mood === 'dead' && ambush.state.hurt <= 0;
 function restart(): void { ambush.restart(START); held.clear(); ambush.input.fire = false; }
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+const lock = createLock(canvas, pointer, {
+  play: () => { wakeSound(); last = performance.now(); },
+  pause: () => { held.clear(); ambush.input.fire = false; hero.steer.set(0, 0); },
+});
+/** Some controller tools also move the mouse and press keys. While the controller is in use, those are ignored. */
+let padAt = -1e9;
+const padBusy = () => performance.now() - padAt < 700;
 canvas.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (padBusy() || lock.paused) return;
   wakeSound();
-  canvas.setPointerCapture(e.pointerId);
-  pointer.clientX = e.clientX;
-  pointer.clientY = e.clientY;
-  if (ambush.state.mixing) { if (e.button === 0) ambush.toggleMix(false); e.preventDefault(); return; }
+  if (lock.press(e.button === 0)) return;
+  if (!lock.locked) { try { canvas.setPointerCapture(e.pointerId); } catch { /* the mouse is just being captured */ } pointer.clientX = e.clientX; pointer.clientY = e.clientY; }
+  if (ambush.state.mixing) { if (e.button === 0) ambush.toggleMix(false); return; }
   const at = groundAt(pointer), herb = ambush.state.picking;
   // A click on the herb beside her picks it; anywhere else throws.
   if (e.button === 0) { if (herb && at && ambush.canGather() && Math.hypot(at.x - herb.x, at.z - herb.z) < 1.7) ambush.gather(); else ambush.input.fire = true; }
   if (e.button === 2) ambush.use('blast');
-  e.preventDefault();
 });
 // Pressing the second button while the first is down arrives as a move, not a press.
 canvas.addEventListener('pointermove', (e) => {
-  pointer.clientX = e.clientX;
-  pointer.clientY = e.clientY;
+  if (padBusy() || lock.paused || (lock.locked && e.button > 0 && lock.press(false))) return;
   if (e.button === 2 && e.buttons & 2) ambush.use('blast');
   if (e.button === 0 && !ambush.state.mixing) ambush.input.fire = (e.buttons & 1) === 1;
 });
@@ -575,17 +581,18 @@ function stir(dt: number): void {
   turned = 0;
   if (!live) bearing = null;
 }
-addEventListener('mousemove', (e) => { if (ambush.state.brewing && device === 'keys') { const c = mixer.centre(); turnTo(e.clientX - c.x, e.clientY - c.y, 14); } });
-addEventListener('mousemove', (e) => { if (Math.hypot(e.movementX, e.movementY) > 3) { useDevice('keys'); mixer.mouse(); } });
-addEventListener('pointerdown', () => useDevice('keys'));
+addEventListener('mousemove', () => { if (ambush.state.brewing && device === 'keys' && !lock.paused) { const c = mixer.centre(); turnTo(pointer.clientX - c.x, pointer.clientY - c.y, 14); } });
+addEventListener('mousemove', (e) => { if (!padBusy() && Math.hypot(e.movementX, e.movementY) > 3) { useDevice('keys'); mixer.mouse(); } });
+addEventListener('pointerdown', () => { if (!padBusy()) useDevice('keys'); });
 addEventListener('pointerup', (e) => { if (e.button === 0) ambush.input.fire = false; });
 addEventListener('pointercancel', () => { ambush.input.fire = false; });
 addEventListener('keydown', (e) => {
   const k = e.code;
+  if (lock.paused || (padBusy() && k !== 'Escape')) return;
   useDevice('keys');
   wakeSound();
-  if (k === 'Space' || k === 'Tab' || k.startsWith('Arrow')) e.preventDefault();
   if (!e.repeat) {
+    if ((k === 'Escape' && !ambush.state.mixing) || k === 'KeyP') { lock.pause(); return; }
     if (dead()) { if (k === 'KeyR' || k === 'Space') restart(); return; }
     if (k === 'Tab') ambush.toggleMix();
     if (ambush.state.brewing) { const beat = ['KeyW', 'KeyA', 'KeyS', 'KeyD'].indexOf(k); if (beat >= 0) ambush.strike(beat); if (k === 'Escape') ambush.toggleMix(false); return; }
@@ -617,9 +624,9 @@ const pad = createPad();
 let device: 'keys' | 'pad' = 'keys', chosen = 0, tilted = 0, felt = 0, told = false, leaning = '';
 interface Labels { slots: Record<Slot, string>; dodge: string; pick: string; mix: string; brew: string; again: string; keys: string[]; beats: string[]; stir: string }
 const LABELS: Record<'keys' | 'xbox' | 'playstation', Labels> = {
-  keys: { slots: { attack: 'LMB', blast: 'RMB', escape: 'Q', body: 'F' }, dodge: 'Space', pick: 'LMB', mix: 'Tab', brew: 'Space', again: 'R', keys: ['WASD: move · Shift: sneak', 'Mouse: aim · Space: dodge', 'Click a herb: gather', 'Tab: mix · M: mute'], beats: ['W', 'A', 'S', 'D'], stir: 'Mouse' },
-  xbox: { slots: { attack: 'RT', blast: 'RB', escape: 'LB', body: 'Y' }, dodge: 'A', pick: 'A', mix: 'X', brew: 'X', again: 'A', keys: ['Left stick: move · LT: sneak', 'Right stick: aim · A: dodge', 'A by a herb: gather', 'X: mix · B: close'], beats: ['A', 'B', 'X', 'Y'], stir: 'Stick' },
-  playstation: { slots: { attack: 'R2', blast: 'R1', escape: 'L1', body: '△' }, dodge: '✕', pick: '✕', mix: '□', brew: '□', again: '✕', keys: ['Left stick: move · L2: sneak', 'Right stick: aim · ✕: dodge', '✕ by a herb: gather', '□: mix · ○: close'], beats: ['✕', '○', '□', '△'], stir: 'Stick' },
+  keys: { slots: { attack: 'LMB', blast: 'RMB', escape: 'Q', body: 'F' }, dodge: 'Space', pick: 'LMB', mix: 'Tab', brew: 'Space', again: 'R', keys: ['WASD: move · Shift: sneak', 'Mouse: aim · Space: dodge', 'Click a herb: gather', 'Tab: mix · Esc: pause · M: mute'], beats: ['W', 'A', 'S', 'D'], stir: 'Mouse' },
+  xbox: { slots: { attack: 'RT', blast: 'RB', escape: 'LB', body: 'Y' }, dodge: 'A', pick: 'A', mix: 'X', brew: 'X', again: 'A', keys: ['Left stick: move · LT: sneak', 'Right stick: aim · A: dodge', 'A by a herb: gather', 'X: mix · B: close · Menu: pause'], beats: ['A', 'B', 'X', 'Y'], stir: 'Stick' },
+  playstation: { slots: { attack: 'R2', blast: 'R1', escape: 'L1', body: '△' }, dodge: '✕', pick: '✕', mix: '□', brew: '□', again: '✕', keys: ['Left stick: move · L2: sneak', 'Right stick: aim · ✕: dodge', '✕ by a herb: gather', '□: mix · ○: close · Options: pause'], beats: ['✕', '○', '□', '△'], stir: 'Stick' },
 };
 let labels = LABELS.keys;
 /** On-screen prompts follow whatever was touched last. */
@@ -638,7 +645,8 @@ function showLabels(): void {
   set('#mixBtn b', l.mix);
   set('#pick b', l.pick);
   set('#over span', `${l.again}: rise again`);
-  document.querySelector('#keys')!.replaceChildren(...l.keys.flatMap((t) => [document.createTextNode(t), document.createElement('br')]));
+  for (const q of ['#keys', '#gateKeys']) document.querySelector(q)!.replaceChildren(...l.keys.flatMap((t) => [document.createTextNode(t), document.createElement('br')]));
+  set('#playFull b', device === 'pad' ? l.dodge : '');
 }
 showLabels();
 /** Stick aim: the direction is hers, the distance snaps to an enemy roughly in line. */
@@ -672,8 +680,9 @@ function readPad(): boolean {
   const p = pad.read();
   if (pad.blocked && !told) { told = true; document.querySelector('#keys')!.append('Controller: blocked in this window'); }
   if (!p) { if (device === 'pad') useDevice('keys'); return false; }
-  if (p.active) { useDevice('pad'); wakeSound(); }
+  if (p.active) { padAt = performance.now(); useDevice('pad'); wakeSound(); }
   if (device !== 'pad') return false;
+  if (p.pressed(BUTTON.start) && !dead()) { lock.pause(); return true; }
   if (dead()) { if (p.pressed(BUTTON.a) || p.pressed(BUTTON.start)) restart(); hero.steer.set(0, 0); return true; }
   const c = Math.cos(view.yaw), n = Math.sin(view.yaw), X = (x: number, y: number) => x * c + y * n, Z = (x: number, y: number) => -x * n + y * c;
   const offers = ambush.state.offers.length;
@@ -685,7 +694,7 @@ function readPad(): boolean {
       const s = Math.hypot(p.aim.x, p.aim.y) > Math.hypot(p.move.x, p.move.y) ? p.aim : p.move;
       turnTo(s.x, s.y, 0.4);
       [BUTTON.a, BUTTON.b, BUTTON.x, BUTTON.y].forEach((b, i) => { if (p.pressed(b)) ambush.strike(i); });
-      if (p.pressed(BUTTON.start)) ambush.toggleMix(false);
+      if (p.pressed(BUTTON.select)) ambush.toggleMix(false);
       leaning = 'open';
       return true;
     }
@@ -715,6 +724,14 @@ function readPad(): boolean {
   } else if (p.pressed(BUTTON.a)) { if (ambush.canGather()) ambush.gather(); else ambush.pressDodge(); }
   aimPad(p, X, Z);
   return true;
+}
+/** On the start and pause screens, A or Start plays on. */
+function waitForPad(): void {
+  const p = pad.read();
+  if (!p || !p.active) return;
+  padAt = performance.now();
+  useDevice('pad');
+  if (p.pressed(BUTTON.a) || p.pressed(BUTTON.start)) lock.resume();
 }
 function steer(): void {
   if (readPad()) return;
@@ -846,10 +863,10 @@ function follow(dt: number): void {
 const lead = V(0, 0, 0);
 function draw(now: number): void {
   time.value = now / 1000;
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dt = THREE.MathUtils.clamp((now - last) / 1000, 0, 0.05); // a resume can stamp `last` just after this frame began
   last = now;
   drawn = dt;
-  if (!params.has('hold')) tick(dt);
+  if (!params.has('hold')) { if (lock.paused) waitForPad(); else tick(dt); }
   if (!still) follow(dt);
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
   for (const e of embers) {
@@ -891,4 +908,7 @@ THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, 
   requestAnimationFrame(draw);
 };
 
-Object.assign(window, { looktest: { hero, view, V, ambush, mixer, tick, sound, renderer, scene, camera, THREE } });
+// Wait at the start screen: the first click is what lets a browser hand over the screen, mouse and sound.
+if (!params.has('hold')) lock.open();
+
+Object.assign(window, { looktest: { lock, hero, view, V, ambush, mixer, tick, sound, renderer, scene, camera, THREE } });
