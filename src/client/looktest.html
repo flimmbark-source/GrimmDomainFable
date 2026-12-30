@@ -24,6 +24,7 @@
       [data-mood='searching'] #lids { stroke: #ff9f45; fill: #41230b; } [data-mood='searching'] #pupil { fill: #ffb45e; }
       [data-mood='hunted'] #eye { animation: throb 0.72s infinite; }
       @keyframes throb { 50% { transform: translateX(-50%) scale(1.1); } }
+      #flee { position: absolute; top: calc(100% + 24px); left: 0; right: 0; text-align: center; font-family: Georgia, serif; font-weight: bold; line-height: 1; text-shadow: 0 1px 4px #000; }
       #foes { position: absolute; top: 100%; left: 0; right: 0; text-align: center; color: #ffb09a; font: bold 20px/1.1 Georgia, serif; text-shadow: 0 1px 4px #000; }
       #edge { position: fixed; left: -23px; top: -23px; width: 46px; height: 46px; display: none; pointer-events: none; }
       /* Carved bar: health, burst, dodge */
@@ -35,20 +36,47 @@
       #hpText { position: absolute; inset: 0; display: grid; place-items: center; color: #fff1dc; font: bold 15px/1 Georgia, serif; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
       .slot { position: relative; width: 50px; height: 50px; padding: 0; border: 2px solid #8c6f42; border-radius: 6px; background: radial-gradient(#4b3a2a, #1a120c); overflow: hidden; cursor: pointer; }
       .slot:focus-visible { outline: 3px solid #ffe39a; }
+          .slot svg { width: 100%; height: 100%; display: block; padding: 4px; box-sizing: border-box; }
       .slot img { width: 100%; height: 100%; object-fit: contain; display: block; }
       .slot::after { content: ''; position: absolute; inset: 0; background: conic-gradient(rgba(5, 6, 10, 0.78) calc(var(--wait, 0) * 360deg), transparent 0); transform: scaleX(-1); }
       .slot i { position: absolute; right: 4px; bottom: 1px; z-index: 1; color: #fff; font: bold 17px/1.1 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 4px #000; }
       .slot:not(.empty)::after { opacity: 0.45; }
-      .slot.empty img { filter: grayscale(1) brightness(0.55); }
+      .slot.empty img, .slot.empty svg { filter: grayscale(1) brightness(0.55); }
       .slot.nudge { border-color: #ff5a34; box-shadow: 0 0 12px #ff5a34; }
       #level { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border: 2px solid #8c6f42; border-radius: 50%; background: radial-gradient(#2f6a5e, #10231f); color: #d9fff2; font: bold 17px/1 Georgia, serif; }
       #vitals { display: grid; gap: 4px; }
       #xpBar { height: 8px; border: 1px solid #100b07; border-radius: 4px; background: #0d1d1a; overflow: hidden; }
       #xp { height: 100%; transform-origin: 0 50%; background: linear-gradient(#8ff5d8, #2ea88c); transition: transform 0.2s; }
+      .slot.live { border-color: #ffe08a; box-shadow: 0 0 14px rgba(255, 224, 138, 0.7); }
+      .slot.gap { margin-left: 8px; }
+      #mixBtn.ready { border-color: #8ff5d8; box-shadow: 0 0 10px rgba(143, 245, 216, 0.45); } #mixBtn.shut { opacity: 0.45; }
+      #flee { display: none; font-size: 24px; color: #ffd84a; animation: throb2 0.8s infinite; } [data-flood='1'] #flee { display: block; }
+      @keyframes throb2 { 50% { transform: scale(1.12); } }
+      /* The mortar */
+      #mix { position: fixed; left: 26px; top: calc(50% - 38px); transform: translateY(-50%); display: none; gap: 8px; width: 336px; padding: 13px; border: 3px solid #6a5334; border-radius: 11px; background: linear-gradient(#3d2f22f2, #1d150ff2);
+        box-shadow: 0 0 0 2px #15100b, inset 0 2px 0 rgba(255, 226, 170, 0.22), 0 10px 30px rgba(0, 0, 0, 0.7); color: #f4e3c4; font: 15px/1.2 Georgia, serif; user-select: none; }
+      #mix button { cursor: pointer; font: inherit; color: inherit; } #mix svg { display: block; width: 100%; height: 100%; }
+      #mix canvas { position: static; cursor: default; display: block; box-sizing: border-box; width: 100%; height: 178px; border: 2px solid #100b07; border-radius: 8px; box-shadow: 0 1px 0 rgba(255, 226, 170, 0.25); }
+      #mix.brewing { width: min(500px, calc(100vw - 90px)); } #mix.brewing canvas { height: min(480px, calc(100vh - 230px)); }
+      #mix.brewing .mixGrid, #mix.brewing .brew, #mix.brewing .info { display: none; }
+      .brew { height: 36px; display: flex; align-items: center; justify-content: center; gap: 10px; border: 2px solid #5b4a30; border-radius: 7px; background: #2a2018; opacity: 0.5; } .brew.ready { opacity: 1; border-color: #8ff5d8; background: linear-gradient(#2f6a5e, #17372f); }
+      .brew b { font-size: 13px; color: #ffe9b0; } .brew span { font-weight: bold; font-size: 18px; }
+      .mixGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+      .mixGrid button { position: relative; height: 56px; padding: 4px; border: 2px solid #5b4a30; border-radius: 7px; background: radial-gradient(#4b3a2a, #1a120c); }
+      .mixGrid button.herb { background: radial-gradient(#33452f, #131a11); border-color: #55704a; margin-bottom: 4px; }
+      .mixGrid button:hover { border-color: #d8b878; }
+      .mixGrid button.worn { border-color: #ffd05a; box-shadow: inset 0 0 12px rgba(255, 208, 90, 0.45); }
+      .mixGrid button.on { outline: 3px solid #fff2c4; outline-offset: 1px; }
+      .mixGrid button.empty > svg { filter: grayscale(0.8) brightness(0.5); } .mixGrid button.unknown { background: #17100b; border-style: dashed; }
+      .mixGrid i { position: absolute; right: 5px; bottom: 2px; font: bold 17px/1.1 Georgia, serif; color: #fff; text-shadow: 0 1px 2px #000, 0 0 4px #000; }
+      .tile > svg { height: 44px !important; } .tile > span { position: absolute; left: 3px; top: 3px; display: grid; width: 17px; gap: 1px; } .tile > span svg { height: 17px !important; }
+      .head { text-align: center; font-size: 13px; color: #cdb58a; } .head b { display: block; color: #ffe9b0; font-size: 13px; }
+      .info { height: 40px; display: grid; align-content: start; gap: 2px; text-align: center; } .info strong { font-size: 18px; color: #ffe08a; } .info b { color: #8ff5d8; } .info.fresh strong { color: #8ff5d8; }
+      @media (max-height: 560px) { #mix { transform: translateY(-50%) scale(0.8); transform-origin: 0 50%; } }
       /* Foraging prompt: a key that fills as you hold it */
       #pick { position: fixed; left: -22px; top: -22px; width: 44px; height: 44px; display: none; place-items: center; pointer-events: none; border-radius: 50%;
         background: conic-gradient(#ffe08a calc(var(--done, 0) * 360deg), rgba(20, 14, 9, 0.85) 0); }
-      #pick b { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #2a1e14; border: 2px solid #8c6f42; color: #ffe9b0; font: bold 18px/1 Georgia, serif; }
+      #pick b { min-width: 34px; padding: 0 3px; box-sizing: border-box; height: 34px; display: grid; place-items: center; border-radius: 50%; background: #2a1e14; border: 2px solid #8c6f42; color: #ffe9b0; font: bold 14px/1 Georgia, serif; }
       /* Talents */
       #cards { position: fixed; left: 50%; top: 25%; transform: translate(-50%, -50%); display: flex; gap: 14px; }
       #cards button { position: relative; width: 168px; padding: 16px 12px 14px; display: grid; justify-items: center; gap: 7px; border: 3px solid #8c6f42; border-radius: 10px; cursor: pointer;
@@ -61,6 +89,7 @@
       #cards b { position: absolute; left: 9px; top: 6px; font-size: 17px; color: #ffe9b0; }
       @media (max-width: 600px) { #cards { gap: 6px; } #cards button { width: 30vw; padding: 26px 4px 10px; font-size: 13px; } #cards strong { font-size: 15px; } }
       .slot b { position: absolute; left: 3px; top: 1px; z-index: 1; color: #ffe9b0; font: bold 12px/1.2 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+      [data-mixing='1'] #keys { opacity: 0; }
       #keys { position: fixed; left: 12px; bottom: 12px; pointer-events: none; color: #a9b8b4; max-width: calc(50vw - 240px);
         font: 13px/1.45 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
       @media (max-width: 1000px) { #keys { display: none; } }
@@ -74,18 +103,22 @@
     <canvas id="view" aria-label="A moonlit forest clearing with a campfire and ruins"></canvas>
     <div id="vignette"></div>
     <div id="hurt"></div>
-    <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div></div>
+    <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div><div id="flee">Escape!</div></div>
     <div id="edge"><svg viewBox="-20 -20 40 40" width="46" height="46"><path d="M16 0 L-10 -13 L-4 0 L-10 13Z" fill="currentColor" stroke="#140808" stroke-width="3" stroke-linejoin="round"/></svg></div>
     <div id="pick"><b>E</b></div>
     <div id="cards"></div>
+    <div id="mix" role="dialog" aria-label="Mix herbs"></div>
     <div id="bar">
       <div id="level">1</div>
       <div id="vitals"><div id="health"><div id="hp"></div><div id="hpText"></div></div><div id="xpBar"><div id="xp"></div></div></div>
-      <button class="slot" id="burst" tabindex="-1" aria-label="Throw a burst vial"><img src="/art/items/firepot.svg" alt=""><b>RMB</b><i id="burstN"></i></button>
-      <button class="slot" id="drink" tabindex="-1" aria-label="Drink a healing draught"><img src="/art/items/tonic.svg" alt=""><b>F</b><i id="drinkN"></i></button>
+      <button class="slot" id="attack" tabindex="-1" aria-label="Attack potion"><span></span><b></b><i></i></button>
+      <button class="slot" id="blast" tabindex="-1" aria-label="Blast potion"><span></span><b></b><i></i></button>
+      <button class="slot" id="escape" tabindex="-1" aria-label="Escape potion"><span></span><b></b><i></i></button>
+      <button class="slot" id="body" tabindex="-1" aria-label="Body potion"><span></span><b></b><i></i></button>
       <button class="slot" id="dodge" tabindex="-1" aria-label="Dodge"><img src="/art/player-hud/evade.webp" alt=""><b>Space</b></button>
+      <button class="slot" id="mixBtn" tabindex="-1" aria-label="Mix herbs"><span></span><b>Tab</b><i></i></button>
     </div>
-    <div id="keys">WASD: move · Shift: sneak<br>Mouse: aim · LMB: throw<br>RMB: burst · Space: dodge<br>E: gather · F: drink · M: mute</div>
+    <div id="keys"></div>
     <div id="fps"></div>
     <button id="over"><strong>Slain</strong><span>R: rise again</span></button>
     <script type="module" src="./looktest/main.ts"></script>

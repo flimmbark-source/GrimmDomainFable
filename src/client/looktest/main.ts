@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
 import { bakeGround, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
 import { RULES, createAmbush, type Mood } from './ambush.ts';
+import { createMixer } from './mixer.ts';
+import { HERB_KINDS, MORTAR_ICON, POTIONS, SLOTS, potionIcon, type HerbKind, type Slot } from './potions.ts';
 import { BUTTON, createPad, type PadState } from './pad.ts';
 import { sound, toggleMute, wakeSound } from './sound.ts';
 import { createWalkabout, type Blocker } from './walkabout.ts';
@@ -451,26 +453,56 @@ const hero = createWalkabout(scene, heightAt, blockers, START, soft);
 /** Foraging plants: ember-red for bursts, pale green for healing. */
 const herbMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x222222 });
 const herbShapes = new Map<string, THREE.BufferGeometry>(), herbGlow = new Map<string, THREE.MeshBasicMaterial>();
-function herb(kind: 'ember' | 'moss'): THREE.Object3D {
-  const ember = kind === 'ember';
+const HERB_LIGHT: Record<HerbKind, number> = { ember: 0x7a3310, moss: 0x124a34, bog: 0x122f74, root: 0x5a1a12 };
+function herb(kind: HerbKind): THREE.Object3D {
   if (!herbShapes.has(kind)) {
-    const parts: THREE.BufferGeometry[] = [], leaf = new THREE.Color(0.1, 0.3, 0.2), tip = new THREE.Color(0.45, 0.8, 0.4);
-    for (let i = 0; i < 6; i += 1) parts.push(part(new THREE.ConeGeometry(0.1, 0.62, 5).scale(1, 1, 0.35).translate(0, 0.3, 0).rotateX(0.95).rotateY(i * 1.05), leaf, tip));
-    const heads = ember ? [[0, 0.78, 0, 0.2], [0.2, 0.56, 0.1, 0.14], [-0.17, 0.6, 0.08, 0.13]] : [[0, 0.5, 0, 0.22], [0.24, 0.32, 0.06, 0.15], [-0.2, 0.34, 0.1, 0.16], [0.03, 0.3, 0.24, 0.13]];
-    for (const [x, y, z, q] of heads) {
-      parts.push(part(new THREE.CylinderGeometry(0.025, 0.035, y!, 5).translate(x! * 0.8, y! / 2, z! * 0.8), leaf, tip));
-      if (ember) for (let k = 0; k < 5; k += 1) parts.push(part(new THREE.ConeGeometry(q! * 0.45, q! * 2, 5).translate(0, q!, 0).rotateX(0.55).rotateY(k * 1.257).translate(x!, y! - q! * 0.4, z!), new THREE.Color(1.6, 0.25, 0.05), new THREE.Color(3, 1.5, 0.3)));
-      else parts.push(part(new THREE.SphereGeometry(q!, 9, 7).translate(x!, y!, z!), new THREE.Color(0.1, 0.5, 0.32), new THREE.Color(0.75, 1.7, 1.15)));
+    const parts: THREE.BufferGeometry[] = [], leaf = new THREE.Color(0.1, 0.3, 0.2), tip = new THREE.Color(0.45, 0.8, 0.4), C = (r: number, g: number, b: number) => new THREE.Color(r, g, b);
+    const stalk = (x: number, y: number, z: number) => parts.push(part(new THREE.CylinderGeometry(0.025, 0.035, y, 5).translate(x * 0.8, y / 2, z * 0.8), leaf, tip));
+    if (kind !== 'root') for (let i = 0; i < 6; i += 1) parts.push(part(new THREE.ConeGeometry(0.1, 0.62, 5).scale(1, 1, 0.35).translate(0, 0.3, 0).rotateX(0.95).rotateY(i * 1.05), leaf, tip));
+    if (kind === 'ember') for (const [x, y, z, q] of [[0, 0.78, 0, 0.2], [0.2, 0.56, 0.1, 0.14], [-0.17, 0.6, 0.08, 0.13]] as const) {
+      stalk(x, y, z);
+      for (let k = 0; k < 5; k += 1) parts.push(part(new THREE.ConeGeometry(q * 0.45, q * 2, 5).translate(0, q, 0).rotateX(0.55).rotateY(k * 1.257).translate(x, y - q * 0.4, z), C(1.6, 0.25, 0.05), C(3, 1.5, 0.3)));
+    }
+    if (kind === 'moss') for (const [x, y, z, q] of [[0, 0.5, 0, 0.22], [0.24, 0.32, 0.06, 0.15], [-0.2, 0.34, 0.1, 0.16], [0.03, 0.3, 0.24, 0.13]] as const) {
+      stalk(x, y, z);
+      parts.push(part(new THREE.SphereGeometry(q, 9, 7).translate(x, y, z), C(0.1, 0.5, 0.32), C(0.75, 1.7, 1.15)));
+    }
+    // Hanging bells.
+    if (kind === 'bog') for (const [x, y, z, q] of [[0, 0.95, 0, 0.21], [0.26, 0.7, 0.08, 0.16], [-0.24, 0.62, 0.1, 0.15]] as const) {
+      stalk(x, y, z);
+      parts.push(part(new THREE.CylinderGeometry(q * 0.35, q, q * 1.7, 7).translate(x, y - q * 0.5, z), C(0.5, 1.1, 3), C(0.12, 0.25, 1)));
+      parts.push(part(new THREE.SphereGeometry(q * 0.4, 6, 5).translate(x, y - q * 1.35, z), C(1.5, 2, 3), C(2, 2.6, 3)));
+    }
+    // A gnarled red-leaved root, half out of the ground.
+    if (kind === 'root') {
+      for (let k = 0; k < 5; k += 1) parts.push(part(new THREE.ConeGeometry(0.12, 0.62, 6).translate(0, -0.31, 0).rotateX(-1.0).rotateY(k * 1.257 + 0.3).translate(0, 0.42, 0), C(0.5, 0.2, 0.1), C(1.5, 0.75, 0.4)));
+      parts.push(part(new THREE.SphereGeometry(0.2, 8, 6).scale(1, 1.25, 1).translate(0, 0.42, 0), C(0.5, 0.22, 0.12), C(1.7, 0.9, 0.5)));
+      for (let k = 0; k < 6; k += 1) parts.push(part(new THREE.ConeGeometry(0.12, 0.5, 5).scale(1, 1, 0.3).translate(0, 0.25, 0).rotateX(0.75).rotateY(k * 1.05).translate(0, 0.58, 0), C(0.8, 0.06, 0.06), C(2.4, 0.35, 0.25)));
     }
     herbShapes.set(kind, merge(parts));
-    herbGlow.set(kind, new THREE.MeshBasicMaterial({ map: soft, color: ember ? 0x7a3310 : 0x124a34, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    herbGlow.set(kind, new THREE.MeshBasicMaterial({ map: soft, color: HERB_LIGHT[kind], transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
   }
   const g = new THREE.Group();
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4).rotateX(-Math.PI / 2).translate(0, 0.12, 0), herbGlow.get(kind)!);
   g.add(new THREE.Mesh(herbShapes.get(kind)!, herbMat), glow);
   return g;
 }
-const ambush = createAmbush(scene, hero, trunks, soft, herb);
+/** A lumpy puff with soft edges, for smoke. */
+const haze = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const pen = c.getContext('2d')!;
+  for (let i = 0; i < 16; i += 1) {
+    const a = i * 2.4, q = Math.sqrt(i / 16) * 36, x = 64 + Math.cos(a) * q, y = 64 + Math.sin(a) * q, w = 16 + ((i * 7) % 11), light = 190 + ((i * 37) % 60), g = pen.createRadialGradient(x, y, 0, x, y, w);
+    g.addColorStop(0, `rgba(${light},${light},${light},0.6)`);
+    g.addColorStop(1, `rgba(${light},${light},${light},0)`);
+    pen.fillStyle = g;
+    pen.fillRect(0, 0, 128, 128);
+  }
+  return new THREE.CanvasTexture(c);
+})();
+const ambush = createAmbush(scene, hero, trunks, soft, haze, herb);
+const mixer = createMixer(document.querySelector<HTMLElement>('#mix')!, ambush);
 
 // ---- Camera: the RTS angle the game already uses, closer in -------------------------
 const camera = new THREE.PerspectiveCamera(36, 1, 1, 140);
@@ -514,18 +546,37 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointer.clientX = e.clientX;
   pointer.clientY = e.clientY;
-  if (e.button === 0) ambush.input.fire = true;
-  if (e.button === 2) ambush.pressBurst();
+  if (ambush.state.mixing) { if (e.button === 0) ambush.toggleMix(false); e.preventDefault(); return; }
+  const at = groundAt(pointer), herb = ambush.state.picking;
+  // A click on the herb beside her picks it; anywhere else throws.
+  if (e.button === 0) { if (herb && at && ambush.canGather() && Math.hypot(at.x - herb.x, at.z - herb.z) < 1.7) ambush.gather(); else ambush.input.fire = true; }
+  if (e.button === 2) ambush.use('blast');
   e.preventDefault();
 });
 // Pressing the second button while the first is down arrives as a move, not a press.
 canvas.addEventListener('pointermove', (e) => {
   pointer.clientX = e.clientX;
   pointer.clientY = e.clientY;
-  if (e.button === 2 && e.buttons & 2) ambush.pressBurst();
-  if (e.button === 0) ambush.input.fire = (e.buttons & 1) === 1;
+  if (e.button === 2 && e.buttons & 2) ambush.use('blast');
+  if (e.button === 0 && !ambush.state.mixing) ambush.input.fire = (e.buttons & 1) === 1;
 });
-addEventListener('mousemove', (e) => { if (Math.hypot(e.movementX, e.movementY) > 3) useDevice('keys'); });
+// Stirring: how far the mouse, or a stick, has turned round the glass since the last step.
+let turned = 0, bearing: number | null = null;
+const wrapAngle = (a: number) => THREE.MathUtils.euclideanModulo(a + Math.PI, Math.PI * 2) - Math.PI;
+function turnTo(x: number, y: number, least: number): void {
+  if (Math.hypot(x, y) < least) { bearing = null; return; }
+  const a = Math.atan2(y, x);
+  if (bearing !== null) turned += wrapAngle(a - bearing);
+  bearing = a;
+}
+function stir(dt: number): void {
+  const live = ambush.state.brewing !== null;
+  ambush.input.stir += ((live ? turned / Math.max(dt, 0.001) : 0) - ambush.input.stir) * (1 - Math.exp(-14 * dt));
+  turned = 0;
+  if (!live) bearing = null;
+}
+addEventListener('mousemove', (e) => { if (ambush.state.brewing && device === 'keys') { const c = mixer.centre(); turnTo(e.clientX - c.x, e.clientY - c.y, 14); } });
+addEventListener('mousemove', (e) => { if (Math.hypot(e.movementX, e.movementY) > 3) { useDevice('keys'); mixer.mouse(); } });
 addEventListener('pointerdown', () => useDevice('keys'));
 addEventListener('pointerup', (e) => { if (e.button === 0) ambush.input.fire = false; });
 addEventListener('pointercancel', () => { ambush.input.fire = false; });
@@ -533,45 +584,63 @@ addEventListener('keydown', (e) => {
   const k = e.code;
   useDevice('keys');
   wakeSound();
-  if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault();
+  if (k === 'Space' || k === 'Tab' || k.startsWith('Arrow')) e.preventDefault();
   if (!e.repeat) {
     if (dead()) { if (k === 'KeyR' || k === 'Space') restart(); return; }
+    if (k === 'Tab') ambush.toggleMix();
+    if (ambush.state.brewing) { const beat = ['KeyW', 'KeyA', 'KeyS', 'KeyD'].indexOf(k); if (beat >= 0) ambush.strike(beat); if (k === 'Escape') ambush.toggleMix(false); return; }
+    if (ambush.state.mixing) {
+      const way = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] }[k];
+      if (way) mixer.move(way[0]!, way[1]!);
+      if (k === 'Enter' || k === 'KeyE') mixer.select();
+      if (k === 'Space') mixer.brew();
+      if (k === 'Escape') ambush.toggleMix(false);
+      if (/^Digit[1-4]$/.test(k)) mixer.herb(Number(k.slice(-1)) - 1);
+      if (k === 'KeyM') toggleMute();
+      return;
+    }
     if (k === 'Space') ambush.pressDodge();
-    if (k === 'KeyF') ambush.drink();
-    if (k === 'KeyQ') ambush.pressBurst();
-    if (k === 'KeyE') ambush.input.gather = true;
+    if (k === 'KeyF') ambush.use('body');
+    if (k === 'KeyQ') ambush.use('escape');
+    if (k === 'KeyE') ambush.gather();
     if (k === 'KeyM') toggleMute();
     if (/^(Digit|Numpad)[123]$/.test(k)) ambush.choose(Number(k.slice(-1)) - 1);
   }
   held.add(k);
 });
-addEventListener('keyup', (e) => { held.delete(e.code); if (e.code === 'KeyE') ambush.input.gather = false; });
-addEventListener('blur', () => { held.clear(); ambush.input.fire = ambush.input.gather = false; });
+addEventListener('keyup', (e) => { held.delete(e.code); });
+addEventListener('blur', () => { held.clear(); ambush.input.fire = false; });
 const on = (...keys: string[]) => Number(keys.some((k) => held.has(k)));
 
 // ---- Controller ------------------------------------------------------------------------------
 const pad = createPad();
-let device: 'keys' | 'pad' = 'keys', chosen = 0, tilted = 0, felt = 0, told = false;
-const LABELS = {
-  keys: { burst: 'RMB', drink: 'F', dodge: 'Space', pick: 'E', again: 'R', keys: ['WASD: move · Shift: sneak', 'Mouse: aim · LMB: throw', 'RMB: burst · Space: dodge', 'E: gather · F: drink · M: mute'] },
-  xbox: { burst: 'RB', drink: 'Y', dodge: 'A', pick: 'X', again: 'A', keys: ['Left stick: move · LT: sneak', 'Right stick: aim · RT: throw', 'RB: burst · A: dodge', 'X: gather · Y: drink'] },
-  playstation: { burst: 'R1', drink: '△', dodge: '✕', pick: '□', again: '✕', keys: ['Left stick: move · L2: sneak', 'Right stick: aim · R2: throw', 'R1: burst · ✕: dodge', '□: gather · △: drink'] },
+let device: 'keys' | 'pad' = 'keys', chosen = 0, tilted = 0, felt = 0, told = false, leaning = '';
+interface Labels { slots: Record<Slot, string>; dodge: string; pick: string; mix: string; brew: string; again: string; keys: string[]; beats: string[]; stir: string }
+const LABELS: Record<'keys' | 'xbox' | 'playstation', Labels> = {
+  keys: { slots: { attack: 'LMB', blast: 'RMB', escape: 'Q', body: 'F' }, dodge: 'Space', pick: 'LMB', mix: 'Tab', brew: 'Space', again: 'R', keys: ['WASD: move · Shift: sneak', 'Mouse: aim · Space: dodge', 'Click a herb: gather', 'Tab: mix · M: mute'], beats: ['W', 'A', 'S', 'D'], stir: 'Mouse' },
+  xbox: { slots: { attack: 'RT', blast: 'RB', escape: 'LB', body: 'Y' }, dodge: 'A', pick: 'A', mix: 'X', brew: 'X', again: 'A', keys: ['Left stick: move · LT: sneak', 'Right stick: aim · A: dodge', 'A by a herb: gather', 'X: mix · B: close'], beats: ['A', 'B', 'X', 'Y'], stir: 'Stick' },
+  playstation: { slots: { attack: 'R2', blast: 'R1', escape: 'L1', body: '△' }, dodge: '✕', pick: '✕', mix: '□', brew: '□', again: '✕', keys: ['Left stick: move · L2: sneak', 'Right stick: aim · ✕: dodge', '✕ by a herb: gather', '□: mix · ○: close'], beats: ['✕', '○', '□', '△'], stir: 'Stick' },
 };
+let labels = LABELS.keys;
 /** On-screen prompts follow whatever was touched last. */
 function useDevice(next: 'keys' | 'pad'): void {
   if (device === next) return;
   device = next;
-  document.body.dataset.device = next;
-  const l = next === 'pad' ? LABELS[pad.style] : LABELS.keys, set = (q: string, v: string) => { document.querySelector(q)!.textContent = v; };
-  set('#burst b', l.burst);
-  set('#drink b', l.drink);
+  showLabels();
+  ambush.input.fire = false;
+  held.clear();
+}
+function showLabels(): void {
+  document.body.dataset.device = device;
+  const l = labels = device === 'pad' ? LABELS[pad.style] : LABELS.keys, set = (q: string, v: string) => { document.querySelector(q)!.textContent = v; };
+  for (const n of SLOTS) set(`#${n} b`, l.slots[n]);
   set('#dodge b', l.dodge);
+  set('#mixBtn b', l.mix);
   set('#pick b', l.pick);
   set('#over span', `${l.again}: rise again`);
   document.querySelector('#keys')!.replaceChildren(...l.keys.flatMap((t) => [document.createTextNode(t), document.createElement('br')]));
-  ambush.input.fire = ambush.input.gather = false;
-  held.clear();
 }
+showLabels();
 /** Stick aim: the direction is hers, the distance snaps to an enemy roughly in line. */
 const stickAim = V(0, 0, 1);
 function aimPad(p: PadState, turnX: (x: number, y: number) => number, turnZ: (x: number, y: number) => number): void {
@@ -608,12 +677,34 @@ function readPad(): boolean {
   if (dead()) { if (p.pressed(BUTTON.a) || p.pressed(BUTTON.start)) restart(); hero.steer.set(0, 0); return true; }
   const c = Math.cos(view.yaw), n = Math.sin(view.yaw), X = (x: number, y: number) => x * c + y * n, Z = (x: number, y: number) => -x * n + y * c;
   const offers = ambush.state.offers.length;
+  if (ambush.state.mixing) {
+    hero.steer.set(0, 0);
+    ambush.input.fire = false;
+    if (ambush.state.brewing) {
+      // Either stick stirs; whichever is pushed further.
+      const s = Math.hypot(p.aim.x, p.aim.y) > Math.hypot(p.move.x, p.move.y) ? p.aim : p.move;
+      turnTo(s.x, s.y, 0.4);
+      [BUTTON.a, BUTTON.b, BUTTON.x, BUTTON.y].forEach((b, i) => { if (p.pressed(b)) ambush.strike(i); });
+      if (p.pressed(BUTTON.start)) ambush.toggleMix(false);
+      leaning = 'open';
+      return true;
+    }
+    const x = Math.abs(p.move.x) > 0.55 ? Math.sign(p.move.x) : 0, y = Math.abs(p.move.y) > 0.55 ? Math.sign(p.move.y) : 0, now = `${x},${y}`;
+    if ((x || y) && now !== leaning) mixer.move(x, x ? 0 : y);
+    leaning = now;
+    if (p.pressed(BUTTON.a)) mixer.select();
+    if (p.pressed(BUTTON.x)) mixer.brew();
+    if (p.pressed(BUTTON.b)) ambush.toggleMix(false);
+    return true;
+  }
+  leaning = 'open';
   hero.steer.set(X(p.move.x, p.move.y), Z(p.move.x, p.move.y));
   hero.control.sneaking = p.held(BUTTON.lt);
   ambush.input.fire = p.held(BUTTON.rt);
-  ambush.input.gather = p.held(BUTTON.x);
-  if (p.pressed(BUTTON.rb)) ambush.pressBurst();
-  if (p.pressed(BUTTON.y)) ambush.drink();
+  if (p.pressed(BUTTON.rb)) ambush.use('blast');
+  if (p.pressed(BUTTON.lb)) ambush.use('escape');
+  if (p.pressed(BUTTON.y)) ambush.use('body');
+  if (p.pressed(BUTTON.x)) ambush.toggleMix(true);
   if (offers) { // choosing a talent: d-pad or right stick to move, A to take
     const lean = p.held(BUTTON.right) || p.aim.x > 0.6 ? 1 : p.held(BUTTON.left) || p.aim.x < -0.6 ? -1 : 0;
     if (lean && lean !== tilted) chosen = (chosen + lean + offers) % offers;
@@ -621,12 +712,13 @@ function readPad(): boolean {
     chosen = Math.min(chosen, offers - 1);
     if (p.held(BUTTON.left) || p.held(BUTTON.right)) hero.steer.set(0, 0);
     if (p.pressed(BUTTON.a)) { ambush.choose(chosen); chosen = 0; }
-  } else if (p.pressed(BUTTON.a)) ambush.pressDodge();
+  } else if (p.pressed(BUTTON.a)) { if (ambush.canGather()) ambush.gather(); else ambush.pressDodge(); }
   aimPad(p, X, Z);
   return true;
 }
 function steer(): void {
   if (readPad()) return;
+  if (ambush.state.mixing) { hero.steer.set(0, 0); return; }
   const x = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), z = on('KeyS', 'ArrowDown') - on('KeyW', 'ArrowUp');
   const l = Math.hypot(x, z) || 1, c = Math.cos(view.yaw), n = Math.sin(view.yaw);
   hero.steer.set((x * c + z * n) / l, (-x * n + z * c) / l);
@@ -637,7 +729,7 @@ function steer(): void {
 
 // ---- HUD ---------------------------------------------------------------------------------
 const el = (id: string) => document.getElementById(id)!;
-const hud = { eye: el('eye'), hp: el('hp'), hpText: el('hpText'), foes: el('foes'), burst: el('burst'), burstN: el('burstN'), drink: el('drink'), drinkN: el('drinkN'), dodge: el('dodge'), hurt: el('hurt'), over: el('over'), edge: el('edge'), xp: el('xp'), level: el('level'), pick: el('pick'), cards: el('cards') };
+const hud = { eye: el('eye'), hp: el('hp'), hpText: el('hpText'), foes: el('foes'), mix: el('mixBtn'), dodge: el('dodge'), hurt: el('hurt'), over: el('over'), edge: el('edge'), xp: el('xp'), level: el('level'), pick: el('pick'), cards: el('cards') };
 let shown: Mood | null = null, offered = '';
 const texts = new Map<HTMLElement, string>();
 /** Only touch the page when a value really changes. */
@@ -670,7 +762,11 @@ function drawCards(): void {
     return b;
   }));
 }
+const pickKey = document.querySelector<HTMLElement>('#pick b')!;
+const slotViews = SLOTS.map((n) => ({ n, box: el(n), icon: el(n).querySelector('span')!, count: el(n).querySelector('i')!, shown: '' }));
+hud.mix.querySelector('span')!.innerHTML = MORTAR_ICON;
 const spot = new THREE.Vector3();
+let drawn = 0;
 function drawHud(): void {
   drawEdge();
   drawCards();
@@ -681,25 +777,37 @@ function drawHud(): void {
   hud.xp.style.transform = `scaleX(${Math.min(1, (s.xp - before) / Math.max(1, next - before))})`;
   put(hud.level, String(s.level));
   put(hud.foes, s.mood === 'hunted' || s.mood === 'searching' ? String(s.hunters) : '');
-  hud.eye.style.setProperty('--open', String(s.mood === 'calm' || s.mood === 'noticed' ? 0.12 + s.attention * 0.88 : s.mood === 'dead' ? 0 : 1));
-  put(hud.burstN, String(s.bursts));
-  put(hud.drinkN, String(s.draughts));
-  hud.burst.style.setProperty('--wait', String(s.bursts < RULES.burst.own ? 1 - s.burstIn : 0));
-  hud.burst.classList.toggle('empty', s.bursts < 1);
-  hud.burst.classList.toggle('nudge', s.hint > 0);
-  hud.drink.classList.toggle('empty', s.draughts < 1);
+  hud.eye.style.setProperty('--open', String(s.mood === 'calm' || s.mood === 'noticed' ? 0.12 + s.attention * 0.88 : s.mood === 'dead' ? 0 : s.hidden > 0 ? 0.12 : 1));
+  for (const v of slotViews) {
+    const id = s.slots[v.n];
+    if (v.shown !== id) { v.shown = id; v.icon.innerHTML = potionIcon(POTIONS[id]); v.box.title = `${POTIONS[id].name}: ${POTIONS[id].text}`; }
+    put(v.count, String(s.bag[id]));
+    v.box.classList.toggle('empty', s.bag[id] < 1);
+    v.box.classList.toggle('nudge', s.hint > 0 && s.nudge === v.n);
+    const lasting = id === 'smoke' ? s.hidden / RULES.smoke.hides : id === 'quick' ? s.quick / RULES.quick.lasts : id === 'strong' ? s.strong / RULES.strong.lasts : 0;
+    v.box.classList.toggle('live', lasting > 0);
+    v.box.style.setProperty('--wait', String(lasting));
+  }
+  const herbs = HERB_KINDS.reduce((n, h) => n + s.herbs[h], 0), quiet = s.mood === 'calm' || s.mood === 'noticed';
+  put(hud.mix.querySelector('i')!, herbs ? String(herbs) : '');
+  hud.mix.classList.toggle('ready', herbs >= 2 && quiet);
+  hud.mix.classList.toggle('shut', !quiet);
+  document.body.dataset.flood = s.flood && s.mood === 'hunted' ? '1' : '0';
+  document.body.dataset.mixing = s.mixing ? '1' : '0';
+  mixer.draw(drawn, labels.slots, labels.brew, { keys: labels.beats, stir: labels.stir, reduced: calm });
   hud.dodge.style.setProperty('--wait', String(s.dodge / (RULES.dodge.cooldown * s.mods.dodge)));
   hud.hurt.style.opacity = String(Math.max(s.hurt * 0.75, s.hp < 45 && s.mood !== 'dead' ? 0.35 + 0.15 * Math.sin(time.value * 6) : 0));
   if (device === 'pad') [...hud.cards.children].forEach((card, i) => card.classList.toggle('chosen', i === chosen));
-  hud.pick.style.display = s.picking && s.mood !== 'dead' ? 'grid' : 'none';
+  hud.pick.style.display = s.picking && s.mood !== 'dead' && !s.mixing && (ambush.canGather() || device === 'keys') ? 'grid' : 'none';
   if (s.picking) {
+    put(pickKey, ambush.canGather() ? labels.pick : 'E');
     spot.set(s.picking.x, heightAt(s.picking.x, s.picking.z) + 1.5, s.picking.z).project(camera);
     hud.pick.style.transform = `translate(${((spot.x + 1) / 2) * innerWidth}px, ${((1 - spot.y) / 2) * innerHeight}px)`;
     hud.pick.style.setProperty('--done', String(s.picking.u));
   }
 }
-hud.burst.addEventListener('click', () => ambush.pressBurst());
-hud.drink.addEventListener('click', () => ambush.drink());
+for (const n of ['blast', 'escape', 'body'] as const) el(n).addEventListener('click', () => ambush.use(n));
+hud.mix.addEventListener('click', () => ambush.toggleMix());
 hud.dodge.addEventListener('click', () => ambush.pressDodge());
 hud.over.addEventListener('click', () => { if (dead()) restart(); });
 
@@ -718,7 +826,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let frames = 0, since = performance.now(), last = since;
 const ahead = V(0, 0, 0);
 function tick(dt: number, driven = false): void {
-  if (!driven) steer();
+  if (!driven) { steer(); stir(dt); }
   // Hit-stop: the world holds its breath, but presses are still heard.
   const s = ambush.state;
   if (s.freeze > 0) { s.freeze -= dt; return; }
@@ -740,6 +848,7 @@ function draw(now: number): void {
   time.value = now / 1000;
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  drawn = dt;
   if (!params.has('hold')) tick(dt);
   if (!still) follow(dt);
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
@@ -782,4 +891,4 @@ THREE.DefaultLoadingManager.onLoad = () => { bakeGround(renderer, floor, blend, 
   requestAnimationFrame(draw);
 };
 
-Object.assign(window, { looktest: { hero, view, V, ambush, tick, sound, renderer, scene, camera, THREE } });
+Object.assign(window, { looktest: { hero, view, V, ambush, mixer, tick, sound, renderer, scene, camera, THREE } });

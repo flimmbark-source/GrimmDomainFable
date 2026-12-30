@@ -8,7 +8,7 @@ export interface PadState {
   /** Any deliberate input this frame. */
   active: boolean;
 }
-export const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, left: 14, right: 15 };
+export const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, up: 12, down: 13, left: 14, right: 15 };
 export type PadStyle = 'xbox' | 'playstation';
 
 const DEAD = 0.2;

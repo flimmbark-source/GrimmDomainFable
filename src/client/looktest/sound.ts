@@ -65,5 +65,27 @@ export const sound = {
   loose: () => { noise(0.14, 0.4, 1500, 4200); note('triangle', 330, 140, 0, 0.12, 0.26); },
   chant: () => { for (const f of [164, 208, 246]) note('sine', f, f * 1.12, 0, 1.2, 0.13); },
   marked: () => { note('sawtooth', 415, 104, 0, 0.8, 0.22, 1400); note('sine', 622, 156, 0.05, 0.8, 0.2); },
+  smoke: () => { noise(0.7, 0.5, 200, 900); note('sine', 120, 50, 0, 0.4, 0.3); },
+  thunder: () => { noise(0.12, 0.8, 2500, 7000); note('sawtooth', 70, 28, 0.03, 0.8, 0.5, 400); noise(0.6, 0.6, 60, 260); },
+  tar: () => { note('sine', 180, 60, 0, 0.3, 0.35); noise(0.3, 0.25, 120, 500); },
+  rush: () => { note('triangle', 300, 900, 0, 0.35, 0.18); noise(0.4, 0.2, 1500, 5000); },
+  roar: () => { note('sawtooth', 70, 150, 0, 0.6, 0.4, 700); note('square', 74, 140, 0, 0.6, 0.18, 500); },
+  punch: () => { note('sine', 150, 45, 0, 0.18, 0.6); noise(0.08, 0.5, 300, 1200); },
+  tick: () => note('triangle', 880, 760, 0, 0.05, 0.09),
+  plop: () => { note('sine', 520, 130, 0, 0.16, 0.35); noise(0.25, 0.2, 600, 2200); },
+  bubble: () => { const f = 180 + Math.random() * 260; note('sine', f, f * 1.7, 0, 0.07, 0.09); },
+  flare: () => noise(0.35, 0.4, 900, 3500),
+  turn: () => { note('sine', 420, 160, 0, 0.3, 0.2); noise(0.4, 0.25, 300, 1000); },
+  beat: (hit: 'perfect' | 'good' | 'miss', n: number) => {
+    const f = [392, 440, 523, 587, 659][(n - 1) % 5]!;
+    if (hit === 'miss') { note('square', 110, 70, 0, 0.2, 0.16, 500); return; }
+    note('triangle', f, f, 0, 0.35, 0.22);
+    if (hit === 'perfect') { note('sine', f * 2, f * 2, 0, 0.5, 0.16); note('sine', f * 3, f * 3, 0.03, 0.4, 0.07); }
+  },
+  grade: (g: 'S' | 'A' | 'B' | 'C' | 'D') => {
+    if (g === 'D') { note('sawtooth', 160, 50, 0, 0.7, 0.2, 700); noise(0.6, 0.4, 100, 500); return; }
+    const tune = { S: [523, 659, 784, 1047, 1319, 1568], A: [523, 659, 784, 1047], B: [523, 659, 784], C: [523, 587] }[g];
+    tune.forEach((f, i) => note('triangle', f, f, i * 0.08, 0.6, 0.17));
+  },
   safe: () => { note('triangle', 294, 294, 0, 0.7, 0.14); note('triangle', 440, 440, 0.22, 1.1, 0.14); },
 };

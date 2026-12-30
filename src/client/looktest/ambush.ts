@@ -4,17 +4,26 @@
  * throwaway, to judge the feeling. The real rules will run on the server.
  */
 import * as THREE from 'three';
+import { Brew, usesFor } from './brew.ts';
 import { createFoe, FOE_KINDS, type FoeAct, type FoeBody, type FoeKind } from './foes.ts';
 import { createFx } from './fx.ts';
 import { sound } from './sound.ts';
+import { HERBS, HERB_KINDS, POTIONS, POTION_LIST, SLOTS, mixOf, type HerbKind, type Potion, type PotionId, type Slot } from './potions.ts';
 import type { Walkabout } from './walkabout.ts';
 
 /** Every number here is a guess to tune by playing. */
 export const RULES = {
   hp: 150, regen: 3,
-  shot: { range: 10, every: 0.38, assist: 0.13, damage: 22, splash: 1.1, share: 0.5, sneakAttack: 3 },
-  burst: { range: 9, radius: 2.7, damage: 60, push: 9, refill: 6.5, own: 2, carry: 6 },
-  draught: { heal: 55, start: 1, carry: 3 },
+  shot: { range: 10, every: 0.38, assist: 0.13, splash: 1.1, share: 0.5, sneakAttack: 3 },
+  /** Damage by basic vial. `bottle` is what she throws when the vials run out. */
+  vial: { acid: 22, frost: 16, rust: 34, bottle: 8, chill: 2.2 },
+  burst: { range: 9, radius: 2.7, damage: 60, push: 9 },
+  thunder: { radius: 3.6, damage: 30, stun: 2.5 },
+  smoke: { radius: 3.6, hides: 5 }, tar: { radius: 3.1, lasts: 8 }, slowed: 0.42,
+  quick: { speed: 1.45, lasts: 5 },
+  strong: { lasts: 6, damage: 45, reach: 2.4, halfArc: 1.05, push: 11, every: 0.36, tough: 0.7 },
+  heal: 55,
+  kit: { acid: 80, fire: 4, smoke: 1, heal: 2 } as Partial<Record<PotionId, number>>,
   dodge: { cooldown: 1.1 },
   sight: { range: 9.5, halfArc: 0.95, near: 2.2, fill: 1.15, farRate: 0.4, fade: 3, sneakFill: 0.45, sneakRange: 0.72 },
   horn: { length: 1.6, sounds: 0.6 },
@@ -28,14 +37,16 @@ export const RULES = {
   pool: { scout: 1, thrall: 14, hound: 5, archer: 4, shield: 4, priest: 2, brute: 2 } as Record<FoeKind, number>, field: 20,
   /** 1 aims exactly at where she is heading, 0 at where she stands. */
   lead: 0.85,
+  /** From the second hunt on, these keep coming until she gets away. */
+  flood: { crew: { thrall: 8, hound: 2, archer: 2, shield: 1 }, sides: 6, over: 3, next: 13 } as { crew: Partial<Record<FoeKind, number>>; sides: number; over: number; next: number },
   hound: { leap: 17, circle: 4.3 }, arrow: { speed: 17, range: 12 }, guard: { halfArc: 1.05, turn: 2.6 },
   /** The Priest's mark: while it lasts, the pack is faster and always knows where she is. */
   glyph: { radius: 2.6, lasts: 7, haste: 1.28 },
   /** Each hunt survived makes the next one this much bigger. */
   growth: 0.22, overlap: 7,
-  lose: 4, search: 6, firstScout: 7, nextScout: 16, trail: 24,
-  xp: { thrall: 5, scout: 12, hound: 9, archer: 11, shield: 14, priest: 20, brute: 35 } as Record<FoeKind, number>, escape: 45, levels: [130, 380, 720, 1150, 1650, 2250],
-  herbs: 7, gather: 0.65, regrow: 26,
+  lose: 4, search: 6, searchSight: 5.8, firstScout: 7, nextScout: 16, trail: 24,
+  xp: { thrall: 5, scout: 12, hound: 9, archer: 11, shield: 14, priest: 20, brute: 35 } as Record<FoeKind, number>, /** For getting away: this much, plus this much for each enemy left behind. */ escape: 40, perHunter: 6, levels: [130, 380, 720, 1150, 1650, 2250],
+  herbs: 14, gather: 0.42, pluck: 2, regrow: 20,
 };
 interface Kind {
   hp: number; speed: number; radius: number; height: number; bar: number;
@@ -66,7 +77,7 @@ const KINDS: Record<FoeKind, Kind> = {
 };
 export type Mood = 'calm' | 'noticed' | 'hunted' | 'searching' | 'dead';
 
-const mods = () => ({ damage: 0, haste: 1, splash: 1, twin: false, burstSize: 1, refill: 1, speed: 1, dodge: 1, hp: 0, sip: 1 });
+const mods = () => ({ damage: 0, haste: 1, splash: 1, twin: false, burstSize: 1, yield: 1, speed: 1, dodge: 1, hp: 0, sip: 1 });
 type Mods = ReturnType<typeof mods>;
 export interface Talent { id: string; name: string; text: string; icon: string; apply: (m: Mods) => void }
 export const TALENTS: Talent[] = [
@@ -74,8 +85,8 @@ export const TALENTS: Talent[] = [
   { id: 'hands', name: 'Quick Hands', text: '+30% throw speed', icon: 'items/quickhand_charm.svg', apply: (m) => { m.haste *= 1.3; } },
   { id: 'splash', name: 'Wide Splash', text: '+70% splash size', icon: 'items/smoke.svg', apply: (m) => { m.splash *= 1.7; } },
   { id: 'twin', name: 'Twin Vials', text: 'Throw 2 vials at once', icon: 'items/throwing_knife.svg', apply: (m) => { m.twin = true; } },
-  { id: 'boom', name: 'Big Burst', text: '+40% burst size', icon: 'items/flash_powder.svg', apply: (m) => { m.burstSize *= 1.4; } },
-  { id: 'brew', name: 'Fast Brew', text: 'Bursts refill 40% faster', icon: 'items/candle.svg', apply: (m) => { m.refill *= 0.6; } },
+  { id: 'boom', name: 'Big Burst', text: '+40% blast size', icon: 'items/flash_powder.svg', apply: (m) => { m.burstSize *= 1.4; } },
+  { id: 'brew', name: 'Fast Brew', text: '+50% uses per brew', icon: 'items/candle.svg', apply: (m) => { m.yield *= 1.5; } },
   { id: 'feet', name: 'Light Feet', text: '+12% run speed', icon: 'items/courier_boots.svg', apply: (m) => { m.speed *= 1.12; } },
   { id: 'roll', name: 'Slippery', text: 'Dodge returns 45% faster', icon: 'player-hud/evade.webp', apply: (m) => { m.dodge *= 0.55; } },
   { id: 'hide', name: 'Tough Hide', text: '+45 health', icon: 'items/ironbark_charm.svg', apply: (m) => { m.hp += 45; } },
@@ -83,23 +94,36 @@ export const TALENTS: Talent[] = [
 
 interface Foe {
   kind: FoeKind; body: FoeBody; live: boolean; hp: number; x: number; z: number; yaw: number; act: FoeAct; u: number; length: number;
-  rest: number; struck: boolean; /** The direction an attack is committed to. */ line: number; pushX: number; pushZ: number; wait: number; rise: number; aware: number; pace: number; goal: THREE.Vector3 | null; blowX: number; blowZ: number;
+  rest: number; struck: boolean; /** The direction an attack is committed to. */ line: number; pushX: number; pushZ: number; wait: number; rise: number; /** Seconds of slowness left. */ slow: number; /** Giving up: walks off into the woods. */ leaving: number; aware: number; pace: number; goal: THREE.Vector3 | null; blowX: number; blowZ: number;
 }
-interface Herb { kind: 'ember' | 'moss'; x: number; z: number; group: THREE.Object3D; ready: boolean; regrow: number; grown: number }
+interface Herb { kind: HerbKind; x: number; z: number; group: THREE.Object3D; ready: boolean; regrow: number; grown: number }
 
-export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: number; z: number; s: number }[], soft: THREE.Texture, plant: (kind: 'ember' | 'moss') => THREE.Object3D) {
+export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: number; z: number; s: number }[], soft: THREE.Texture, haze: THREE.Texture, plant: (kind: HerbKind) => THREE.Object3D) {
   const { open, N, mid, cellOf, heightAt } = hero;
   const fx = createFx(scene, heightAt, soft);
   const state = {
-    mood: 'calm' as Mood, hp: RULES.hp, maxHp: RULES.hp, attention: 0, bursts: RULES.burst.own, burstIn: 0, draughts: RULES.draught.start, dodge: 0,
+    mood: 'calm' as Mood, hp: RULES.hp, maxHp: RULES.hp, attention: 0, dodge: 0,
+    /** Uses left of every potion she has brewed, and the one in each slot. */
+    bag: {} as Record<PotionId, number>, slots: {} as Record<Slot, PotionId>, known: new Set<PotionId>(), herbs: {} as Record<HerbKind, number>,
+    mixing: false, brewing: null as Brew | null, found: null as PotionId | null,
+    hidden: 0, quick: 0, strong: 0, /** They will not stop coming. */ flood: false, nudge: null as Slot | null,
     hurt: 0, trauma: 0, freeze: 0, kills: 0, hunts: 0, hunters: 0, wave: 0, xp: 0, level: 1, offers: [] as Talent[], owed: 0, hint: 0, marked: 0, mods: mods(),
     /** Set while a herb is in reach: how far picking it has got. */
     picking: null as { x: number; z: number; u: number } | null,
   };
+  function resetKit(): void {
+    for (const p of POTION_LIST) state.bag[p.id] = RULES.kit[p.id] ?? 0;
+    for (const h of HERB_KINDS) state.herbs[h] = 0;
+    state.slots = { attack: 'acid', blast: 'fire', escape: 'smoke', body: 'heal' };
+    state.known = new Set(Object.keys(RULES.kit) as PotionId[]);
+    Object.assign(state, { mixing: false, brewing: null, found: null, hidden: 0, quick: 0, strong: 0, flood: false, nudge: null });
+  }
+  resetKit();
   let trail = 0, since = 0, unseen = 0, shotIn = 0, scoutIn = RULES.firstScout, beat = 0, beats = 0, fieldIn = 0, alarmed = false, waveClock = 0, gapYaw = 0, clock = 0, bigHeld = false;
   const lastSeen = new THREE.Vector3();
   const waiting: { kind: FoeKind; at: number; x: number; z: number }[] = [];
-  const input = { fire: false, gather: false };
+  const input = { fire: false, /** Stirring speed, radians a second, clockwise. */ stir: 0 };
+  let plucking = false, heard = 0;
 
   const foes: Foe[] = [];
   const recruit = (kind: FoeKind, n: number) => {
@@ -107,7 +131,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       const body = createFoe(kind, foes.length + 1);
       body.root.visible = false;
       scene.add(body.root);
-      foes.push({ kind, body, live: false, hp: 0, x: 0, z: 0, yaw: 0, act: 'move', u: 0, length: 1, rest: 0, struck: false, line: 0, pushX: 0, pushZ: 0, wait: 0, rise: 0, aware: 0, pace: 1, goal: null, blowX: 0, blowZ: 0 });
+      foes.push({ kind, body, live: false, hp: 0, x: 0, z: 0, yaw: 0, act: 'move', u: 0, length: 1, rest: 0, struck: false, line: 0, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, pace: 1, goal: null, blowX: 0, blowZ: 0 });
     }
   };
   for (const kind of FOE_KINDS) recruit(kind, RULES.pool[kind]);
@@ -233,7 +257,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
 
   // ---- Arrivals ----------------------------------------------------------------------------------
   function place(f: Foe, x: number, z: number): void {
-    Object.assign(f, { live: true, hp: KINDS[f.kind].hp, x, z, yaw: Math.atan2(hero.position.x - x, hero.position.z - z), act: 'move', u: 0, rest: 0.25, pushX: 0, pushZ: 0, wait: 0, rise: 0, aware: 0, goal: null, pace: f.kind === 'thrall' ? 0.88 + Math.random() * 0.36 : 1 });
+    Object.assign(f, { live: true, hp: KINDS[f.kind].hp, x, z, yaw: Math.atan2(hero.position.x - x, hero.position.z - z), act: 'move', u: 0, rest: 0.25, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, goal: null, pace: f.kind === 'thrall' ? 0.88 + Math.random() * 0.36 : 1 });
     f.body.root.visible = true;
   }
   function sendScout(): void {
@@ -249,8 +273,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     if (best >= 0) place(scout, mid(best % N), mid(Math.floor(best / N)));
   }
   function sendWave(): void {
-    const wave = RULES.waves[state.wave];
+    const wave = RULES.waves[state.wave] ?? (state.hunts ? RULES.flood : null);
     if (!wave) return;
+    state.flood = state.wave >= RULES.waves.length;
     state.wave += 1;
     waveClock = 0;
     spread(fields.hunt, hero.position.x, hero.position.z);
@@ -266,7 +291,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     }
     const doors = ways.filter((w) => w.cell >= 0).sort(() => Math.random() - 0.5).slice(0, wave.sides);
     if (!doors.length) return;
-    const crew = (Object.entries(wave.crew) as [FoeKind, number][]).flatMap(([kind, n]) => Array.from({ length: Math.min(RULES.pool[kind] + 4, Math.round(n * (1 + RULES.growth * state.hunts))) }, (_, k) => ({ kind, order: k / n + Math.random() * 0.3 })));
+    const crew = (Object.entries(wave.crew) as [FoeKind, number][]).flatMap(([kind, n]) => Array.from({ length: Math.min(RULES.pool[kind] + 4, Math.round(n * (1 + RULES.growth * Math.min(4, state.hunts)))) }, (_, k) => ({ kind, order: k / n + Math.random() * 0.3 })));
     crew.sort((a, b) => a.order - b.order).forEach(({ kind }, i) => {
       const c = doors[i % doors.length]!.cell;
       waiting.push({ kind, at: clock + (i / crew.length) * wave.over, x: mid(c % N), z: mid(Math.floor(c / N)) });
@@ -308,6 +333,8 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   }
   function hurtHero(damage: number, x: number, z: number): void {
     if (state.mood === 'dead' || hero.safe) return;
+    if (state.strong > 0) damage *= RULES.strong.tough;
+    plucking = false;
     state.hp = Math.max(0, state.hp - damage);
     state.hurt = 1;
     const heavy = damage > 15, d = Math.hypot(hero.position.x - x, hero.position.z - z) || 1;
@@ -330,7 +357,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   }
   const taken = new Set<string>();
   function offer(): void {
-    if (!state.owed || state.offers.length) return;
+    if (state.mixing || !state.owed || state.offers.length) return;
     const left = TALENTS.filter((t) => !taken.has(t.id)).sort(() => Math.random() - 0.5).slice(0, 3);
     if (left.length) state.offers = left; else state.owed = 0;
   }
@@ -339,9 +366,17 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     const was = state.mood;
     state.mood = m;
     since = 0;
-    if (m === 'calm' || m === 'dead') { state.marked = 0; clearArrows(); }
+    if (m === 'hunted' && state.brewing && !state.brewing.grade) for (const h of state.brewing.herbs) state.herbs[h] += 1; // snatched off the burner in time
+    if (m === 'hunted' || m === 'dead') { state.mixing = false; state.brewing = null; }
+    if (m === 'calm' || m === 'dead') { state.flood = false; state.marked = 0; clearArrows(); }
     if (m === 'calm' && (was === 'hunted' || was === 'searching')) {
-      if (was === 'searching') gain(RULES.escape);
+      if (was === 'searching') {
+        const left = foes.filter(alive);
+        const xp = RULES.escape + RULES.perHunter * left.length;
+        gain(xp);
+        pop(`+${xp}`, '#8ff5d8', hero.position.x, hero.position.y + 2.8, hero.position.z, 1.5);
+        for (const f of left) Object.assign(f, { leaving: 3.2, act: 'move', u: 0 });
+      }
       sound.safe();
       scoutIn = RULES.nextScout;
       if (alarmed) state.hunts += 1;
@@ -354,12 +389,14 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
 
   const wrap = (a: number) => THREE.MathUtils.euclideanModulo(a + Math.PI, Math.PI * 2) - Math.PI;
   // ---- Her attacks -----------------------------------------------------------------------------------------
-  const GREEN = new THREE.Color(0.55, 1.9, 0.35), ORANGE = new THREE.Color(2.2, 1.0, 0.25);
+  const GLOW = Object.fromEntries(POTION_LIST.map((p) => [p.id, new THREE.Color(p.hex).multiplyScalar(1.9)])) as Record<PotionId, THREE.Color>, GLASS = new THREE.Color(0.7, 0.8, 0.85);
+  type Basic = 'acid' | 'frost' | 'rust' | 'bottle';
   /** True while his shield is between him and that point. */
   const guards = (f: Foe, x: number, z: number) => f.kind === 'shield' && f.body.guard && f.act !== 'stagger' && Math.abs(wrap(Math.atan2(x - f.x, z - f.z) - f.yaw)) < RULES.guard.halfArc;
-  function splashAt(p: THREE.Vector3, main: Foe | null, damage: number): void {
+  function splashAt(p: THREE.Vector3, main: Foe | null, damage: number, vial: Basic): void {
     const radius = RULES.shot.splash * state.mods.splash;
-    if (main && guards(main, hero.position.x, hero.position.z)) {
+    const shielded = main && guards(main, hero.position.x, hero.position.z);
+    if (shielded && vial !== 'rust') {
       // Glass on iron: nothing behind the shield is touched.
       fx.burst(p.x, p.y + 0.15, p.z, 0xe8f0ff, 9, 4.6);
       main.pushX += Math.sin(main.yaw) * -1.6;
@@ -367,8 +404,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       sound.clang();
       return;
     }
-    if (main) hurtFoe(main, damage, hero.position.x, hero.position.z, 3.2, damage >= 60);
-    for (const f of foes) if (f !== main && alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) hurtFoe(f, main ? damage * RULES.shot.share : damage, p.x, p.z, 2.4, false);
+    const chill = (f: Foe) => { if (vial === 'frost') { f.slow = RULES.vial.chill; fx.burst(f.x, heightAt(f.x, f.z) + 0.5, f.z, 0xbfeaff, 3, 2.2); } };
+    if (main) { hurtFoe(main, damage, hero.position.x, hero.position.z, 3.2, damage >= 60 || Boolean(shielded)); chill(main); }
+    for (const f of foes) if (f !== main && alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) hurtFoe(f, main ? damage * RULES.shot.share : damage, p.x, p.z, 2.4, false), chill(f);
     if (!main) { fx.burst(p.x, p.y + 0.2, p.z, 0x9dff5a, 5, 3); sound.hit(); }
   }
   /** The first enemy a vial passes close to on this stretch of its flight. */
@@ -398,14 +436,41 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       p.y = heightAt(p.x, p.z) + 0.7;
       return () => p;
     };
-    const damage = (RULES.shot.damage + state.mods.damage) * (hidden ? RULES.shot.sneakAttack : 1), twin = state.mods.twin;
+    const id = state.slots.attack, vial: Basic = state.bag[id] > 0 ? id as Basic : 'bottle';
+    const damage = (RULES.vial[vial] + (vial === 'bottle' ? 0 : state.mods.damage)) * (hidden ? RULES.shot.sneakAttack : 1), twin = state.mods.twin && vial !== 'bottle';
     let target: Foe | null = null;
     const ok = hero.toss({
-      at: aimed(twin ? -0.09 : 0), ...(twin ? { also: aimed(0.09) } : {}), rate: 2.9 * state.mods.haste, speed: 24, arc: 0, size: 0.95, colour: GREEN,
+      at: aimed(twin ? -0.09 : 0), ...(twin ? { also: aimed(0.09) } : {}), rate: 2.9 * state.mods.haste, speed: 24, arc: 0, size: 0.95, colour: vial === 'bottle' ? GLASS : GLOW[vial],
       touch: (a, b) => { target = inPath(a, b); return target ? new THREE.Vector3(target.x, heightAt(target.x, target.z) + KINDS[target.kind].height * 0.55, target.z) : null; },
-      land: (p) => { const main = target; target = null; splashAt(p, main && alive(main) ? main : null, damage); },
+      land: (p) => { const main = target; target = null; splashAt(p, main && alive(main) ? main : null, damage, vial); },
     });
-    if (ok) { shotIn = RULES.shot.every / state.mods.haste; sound.swing(); }
+    if (!ok) return;
+    state.hidden = 0;
+    if (vial !== 'bottle') { state.bag[id] -= 1; if (!state.bag[id]) runOut('attack'); }
+    shotIn = RULES.shot.every / state.mods.haste;
+    sound.swing();
+  }
+  function runOut(slot: Slot): void { state.nudge = slot; state.hint = 1; sound.empty(); }
+  /** Strength: fists instead of vials. Everything in front of her goes flying, shields and all. */
+  function punch(): void {
+    if (!input.fire) return;
+    const S = RULES.strong, yaw = Math.atan2(hero.aim.x - hero.position.x, hero.aim.z - hero.position.z);
+    if (!hero.toss({ at: () => hero.aim, rate: 2.8, speed: 1, arc: 0, size: 1, colour: GLASS, melee: true, land: (p) => {
+      let n = 0;
+      for (const f of foes) {
+        const d = Math.hypot(f.x - p.x, f.z - p.z);
+        if (!alive(f) || d > S.reach + KINDS[f.kind].radius || (d > 0.9 && Math.abs(wrap(Math.atan2(f.x - p.x, f.z - p.z) - yaw)) > S.halfArc)) continue;
+        hurtFoe(f, S.damage + state.mods.damage, p.x, p.z, S.push, true);
+        n += 1;
+      }
+      const x = p.x + Math.sin(yaw) * 1.3, z = p.z + Math.cos(yaw) * 1.3;
+      fx.ring(x, z, 1.5, 0xe05ad0);
+      sound.punch();
+      if (n) { shake(0.3 + n * 0.05); state.freeze = Math.max(state.freeze, 0.05); }
+    } })) return;
+    hero.push.set(Math.sin(yaw) * 5, Math.cos(yaw) * 5);
+    state.hidden = 0;
+    shotIn = S.every;
   }
   const burstSpot = new THREE.Vector3();
   function aimBurst(out: THREE.Vector3): THREE.Vector3 {
@@ -414,31 +479,115 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     out.y = heightAt(out.x, out.z);
     return out;
   }
-  function burst(): boolean {
-    if (state.bursts < 1) return false;
+  /** Throws a flask at the ground under the cursor. */
+  function lob(id: PotionId, land: (p: THREE.Vector3) => void): boolean {
     const spot = aimBurst(new THREE.Vector3());
-    if (!hero.toss({ at: () => spot, rate: 1.9, speed: 17, arc: 0.2, size: 1.5, colour: ORANGE, cutIn: true, land: (p) => {
-      const radius = RULES.burst.radius * state.mods.burstSize;
-      fx.ring(p.x, p.z, radius, 0xffa03a);
-      fx.burst(p.x, p.y + 0.3, p.z, 0xffa03a, 22, 7);
-      sound.smash();
-      sound.slam();
-      let n = 0;
-      for (const f of foes) if (alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) { hurtFoe(f, RULES.burst.damage + state.mods.damage, p.x, p.z, RULES.burst.push, true); n += 1; }
-      shake(n ? 0.5 : 0.25);
-      if (n) state.freeze = Math.max(state.freeze, Math.min(0.09, 0.04 + n * 0.012));
-    } })) return false;
-    state.bursts -= 1;
+    if (!hero.toss({ at: () => spot, rate: 1.9, speed: 17, arc: 0.2, size: 1.5, colour: GLOW[id], cutIn: true, land })) return false;
     sound.throwBig();
     return true;
   }
+  /** What each special potion does. Returns false if her hands are full, so the press is kept a moment. */
+  const DO: Record<Exclude<PotionId, 'acid' | 'frost' | 'rust'>, () => boolean> = {
+    fire: () => lob('fire', (p) => blast(p, RULES.burst.radius, RULES.burst.damage, RULES.burst.push, 0xffa03a, 0)),
+    thunder: () => lob('thunder', (p) => { sound.thunder(); blast(p, RULES.thunder.radius, RULES.thunder.damage, 2, 0xffe04a, RULES.thunder.stun); }),
+    tar: () => lob('tar', (p) => {
+      const pool = pools.reduce((a, b) => (a.left < b.left ? a : b));
+      pool.left = RULES.tar.lasts;
+      pool.mesh.position.set(p.x, p.y + 0.07, p.z);
+      fx.burst(p.x, p.y + 0.2, p.z, 0x3a2a40, 16, 4);
+      sound.tar();
+    }),
+    smoke: () => {
+      state.hidden = RULES.smoke.hides;
+      puff(hero.position);
+      sound.smoke();
+      if (state.mood === 'hunted') { lastSeen.copy(hero.position); setMood('searching'); }
+      return true;
+    },
+    quick: () => { state.quick = RULES.quick.lasts; fx.ring(hero.position.x, hero.position.z, 2, 0xe6f0ff); sound.rush(); return true; },
+    heal: () => {
+      state.hp = Math.min(state.maxHp, state.hp + RULES.heal);
+      fx.burst(hero.position.x, hero.position.y + 1.2, hero.position.z, 0x7fffb0, 14, 3.4);
+      pop(`+${RULES.heal}`, '#8dffb8', hero.position.x, hero.position.y + 2.6, hero.position.z, 1.2);
+      sound.drink();
+      return true;
+    },
+    strong: () => { state.strong = RULES.strong.lasts; fx.ring(hero.position.x, hero.position.z, 2.6, 0xe05ad0); shake(0.4); sound.roar(); return true; },
+  };
+  function blast(p: THREE.Vector3, size: number, damage: number, push: number, hex: number, stun: number): void {
+    const radius = size * state.mods.burstSize;
+    fx.ring(p.x, p.z, radius, hex);
+    fx.burst(p.x, p.y + 0.3, p.z, hex, 22, 7);
+    sound.smash();
+    sound.slam();
+    let n = 0;
+    for (const f of foes) if (alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) {
+      hurtFoe(f, damage + state.mods.damage, p.x, p.z, push, true);
+      if (stun && alive(f)) Object.assign(f, { act: 'stagger', u: 0, length: stun });
+      n += 1;
+    }
+    state.hidden = 0;
+    shake(n ? 0.5 : 0.25);
+    if (n) state.freeze = Math.max(state.freeze, Math.min(0.09, 0.04 + n * 0.012));
+  }
+  // Tar on the ground, and smoke in the air.
+  const pools = Array.from({ length: 3 }, () => {
+    const mesh = new THREE.Mesh(new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x0b0710, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -60 }));
+    mesh.renderOrder = 2;
+    mesh.visible = false;
+    scene.add(mesh);
+    return { mesh, left: 0 };
+  });
+  const wisps = Array.from({ length: 22 }, () => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: haze, color: 0xaebccb, transparent: true, depthWrite: false }));
+    sprite.renderOrder = 6;
+    sprite.visible = false;
+    scene.add(sprite);
+    return { sprite, age: 99, vx: 0, vz: 0, size: 1 };
+  });
+  function puff(at: THREE.Vector3): void {
+    wisps.forEach((w, i) => {
+      const a = i * 2.4, r = Math.sqrt((i + 0.5) / wisps.length) * RULES.smoke.radius;
+      Object.assign(w, { age: -i * 0.008, vx: Math.cos(a) * r * 1.6, vz: Math.sin(a) * r * 1.6, size: 2.4 + (i % 4) * 0.5 });
+      w.sprite.position.set(at.x, at.y + 0.5 + (i % 5) * 0.28, at.z);
+      w.sprite.material.rotation = a;
+    });
+  }
+  function drift(dt: number): void {
+    for (const w of wisps) {
+      w.age += dt;
+      w.sprite.visible = w.age > 0 && w.age < RULES.smoke.hides + 0.8;
+      if (!w.sprite.visible) continue;
+      const slow = Math.exp(-3.2 * dt);
+      w.vx *= slow; w.vz *= slow;
+      w.sprite.position.x += w.vx * dt * 1.9;
+      w.sprite.position.z += w.vz * dt * 1.9;
+      w.sprite.position.y += dt * 0.12;
+      w.sprite.material.rotation += dt * 0.15;
+      w.sprite.scale.setScalar(w.size * Math.min(1, 0.3 + w.age * 2.6));
+      w.sprite.material.opacity = 0.62 * Math.min(1, w.age * 6) * Math.min(1, Math.max(0, RULES.smoke.hides + 0.8 - w.age));
+    }
+    for (const p of pools) {
+      p.left = Math.max(0, p.left - dt);
+      p.mesh.visible = p.left > 0;
+      p.mesh.scale.setScalar(RULES.tar.radius * Math.min(1, (RULES.tar.lasts - p.left) * 5 + 0.2));
+      p.mesh.material.opacity = 0.8 * Math.min(1, p.left);
+      if (p.left > 0) for (const f of foes) if (alive(f) && Math.hypot(f.x - p.mesh.position.x, f.z - p.mesh.position.z) < RULES.tar.radius) f.slow = Math.max(f.slow, 0.5);
+    }
+  }
 
   // Presses made a moment too early are remembered instead of lost.
-  const buffer = { burst: 0, dodge: 0 };
+  const buffer = { dodge: 0, blast: 0, escape: 0, body: 0 };
+  function useSlot(slot: Exclude<Slot, 'attack'>): void {
+    const id = state.slots[slot] as keyof typeof DO;
+    if (state.bag[id] < 1 || !DO[id]()) return;
+    buffer[slot] = 0;
+    state.bag[id] -= 1;
+  }
 
   // ---- Herbs ---------------------------------------------------------------------------------------------------
   const herbs: Herb[] = Array.from({ length: RULES.herbs }, (_, i) => {
-    const kind = i % 3 === 2 ? 'moss' as const : 'ember' as const, group = plant(kind);
+    const kind = HERB_KINDS[i % 4]!, group = plant(kind);
     scene.add(group);
     return { kind, x: 0, z: 0, group, ready: false, regrow: 0, grown: 0 };
   });
@@ -447,7 +596,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     for (let t = 0; t < 900; t += 1) {
       const c = Math.floor(Math.random() * N * N), x = mid(c % N), z = mid(Math.floor(c / N));
       if (!open[c] || fields.scout[c]! > 1e5 || Math.hypot(x, z) > 15 || Math.hypot(x - hero.position.x, z - hero.position.z) < 5) continue;
-      if (Math.hypot(x + 1.6, z - 1.6) < 4 || herbs.some((o) => o.ready && Math.hypot(o.x - x, o.z - z) < 4)) continue;
+      if (Math.hypot(x + 1.6, z - 1.6) < 4 || herbs.some((o) => o.ready && Math.hypot(o.x - x, o.z - z) < 3)) continue;
       Object.assign(h, { x, z, ready: true, grown: 0 });
       h.group.position.set(x, heightAt(x, z), z);
       return;
@@ -462,22 +611,46 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       h.group.scale.setScalar(h.ready ? h.grown * (1 + Math.sin(clock * 2.4 + h.x) * 0.04) : 0);
       if (h.ready && Math.hypot(h.x - hero.position.x, h.z - hero.position.z) < 1.5) near = h;
     }
-    const c = hero.control, h = near as Herb | null;
-    if (h && input.gather && state.mood !== 'dead' && hero.steer.lengthSq() === 0) {
+    const c = hero.control, h = near as Herb | null, b = state.brewing;
+    if (!h || state.mood === 'dead' || hero.dodging) plucking = false;
+    if (b) { // grinding a mix: hands busy, feet still
+      c.gathering += dt;
+      b.update(dt, input.stir);
+      const news = b.events.slice(heard);
+      heard += news.length;
+      for (const e of news) {
+        if (e === 'plop') sound.plop(); else if (e === 'flare') sound.flare(); else if (e === 'turn') sound.turn(); else if (e === 'beats') sound.tick();
+        else if (e === 'perfect' || e === 'good' || e === 'miss') sound.beat(e, b.beats.filter((o) => o.hit).length);
+        else if (e === 'graded') { sound.grade(b.grade!); bottleUp(b); } else if (e === 'over') { state.brewing = null; break; }
+      }
+      if (b.phase === 'stir' && Math.random() < dt * 9 * b.needle) sound.bubble();
+    } else if (h && plucking) {
       c.gathering += dt;
       if (c.gathering >= RULES.gather) {
-        c.gathering = 0;
-        input.gather = false;
+        plucking = false;
         h.ready = false;
         h.regrow = RULES.regrow;
-        fx.burst(h.x, heightAt(h.x, h.z) + 0.4, h.z, h.kind === 'ember' ? 0xffa03a : 0x7fffb0, 12, 3.4);
-        if (h.kind === 'ember') state.bursts = Math.min(RULES.burst.carry, state.bursts + 1); else state.draughts = Math.min(RULES.draught.carry, state.draughts + 1);
-        pop('+1', h.kind === 'ember' ? '#ffb43a' : '#8dffb8', h.x, heightAt(h.x, h.z) + 1.4, h.z, 1.1);
-        gain(8);
+        state.herbs[h.kind] += RULES.pluck;
+        fx.burst(h.x, heightAt(h.x, h.z) + 0.4, h.z, new THREE.Color(HERBS[h.kind].hex).getHex(), 12, 3.4);
+        pop(`+${RULES.pluck}`, HERBS[h.kind].hex, h.x, heightAt(h.x, h.z) + 1.4, h.z, 1.1);
+        gain(4);
         sound.pick();
       }
-    } else c.gathering = 0;
-    state.picking = h ? { x: h.x, z: h.z, u: c.gathering / RULES.gather } : null;
+    }
+    if (!plucking && !state.brewing) c.gathering = 0;
+    state.picking = h ? { x: h.x, z: h.z, u: plucking ? c.gathering / RULES.gather : 0 } : null;
+  }
+  const quiet = () => state.mood === 'calm' || state.mood === 'noticed';
+  function bottleUp(b: Brew): void {
+    const p = b.potion;
+    const fresh = !state.known.has(p.id), was = state.slots[p.slot];
+    state.known.add(p.id);
+    state.bag[p.id] = Math.min(Math.round(p.max * state.mods.yield), state.bag[p.id] + usesFor(p, b.grade!, state.mods.yield));
+    // Goes straight to hand only if that slot has run dry.
+    if (!state.bag[was]) state.slots[p.slot] = p.id;
+    if (fresh) { state.found = p.id; gain(25); }
+    gain({ S: 20, A: 10, B: 5, C: 0, D: 0 }[b.grade!]);
+    fx.burst(hero.position.x, hero.position.y + 0.9, hero.position.z, new THREE.Color(p.hex).getHex(), 14, 3);
   }
 
   // ---- Enemy minds -------------------------------------------------------------------------------------------------
@@ -494,7 +667,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   function patrol(f: Foe, dt: number): number {
     const dx = hero.position.x - f.x, dz = hero.position.z - f.z, d = Math.hypot(dx, dz), S = RULES.sight, sly = hero.control.sneaking;
     const range = S.range * (sly ? S.sneakRange : 1), off = Math.abs(wrap(Math.atan2(dx, dz) - f.yaw));
-    const visible = sees(f.x, f.z, range) && (off < S.halfArc || d < S.near);
+    const visible = state.hidden <= 0 && sees(f.x, f.z, range) && (off < S.halfArc || d < S.near);
     f.aware = THREE.MathUtils.clamp(f.aware + dt * (visible ? ((1 - (1 - S.farRate) * (d / range)) / S.fill) * (sly ? S.sneakFill : 1) : -1 / S.fade), 0, 1);
     if (f.hp < KINDS.scout.hp) f.aware = 1;
     state.attention = f.aware;
@@ -539,14 +712,20 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     shot.set(shot.x + f.x - hero.position.x, 1.2, shot.z + f.z - hero.position.z).project(camera);
     return Math.abs(shot.x) < 0.94 && shot.y < 0.9 && shot.y > -0.8;
   }
+  /** Searching: each one spreads out to look somewhere different, further out as time passes. */
+  const guess = new THREE.Vector3();
+  function hunch(i: number): THREE.Vector3 {
+    const a = i * 2.4 + gapYaw, r = Math.min(7, 1 + since * 1.3), dx = Math.cos(a), dz = Math.sin(a), far = reachOf(lastSeen.x, lastSeen.z, dx, dz, r);
+    return guess.set(lastSeen.x + dx * far, 0, lastSeen.z + dz * far);
+  }
   function hunt(f: Foe, i: number, dt: number, busy: Record<FoeKind, number>, camera: THREE.Camera): number {
-    const K = KINDS[f.kind], seen = state.mood === 'hunted', target = seen ? hero.position : lastSeen;
+    const K = KINDS[f.kind], seen = state.mood === 'hunted', target = seen ? hero.position : hunch(i);
     let dx = target.x - f.x, dz = target.z - f.z;
     const d = Math.hypot(dx, dz) || 0.001, far = K.keep ? 12 : 7;
     f.rest -= dt;
     const direct = d < far && (d < 1 || reachOf(f.x, f.z, dx / d, dz / d, d) >= d - 0.05);
     // The rest of the pack only has to be near; a leap or a shot also needs a clear line.
-    const ready = seen && d < K.reach && f.rest <= 0 && f.rise >= 1 && busy[f.kind] < K.turns && (K.reach < 3 || (direct && (f.kind !== 'hound' || (d > 1.6 && clearRun(f.x, f.z, dx / d, dz / d, d - 0.6))))) && !(f.kind === 'priest' && state.marked > 1) && (!K.keep || inPicture(f, camera));
+    const ready = seen && d < K.reach && f.rest <= 0 && f.rise >= 1 && busy[f.kind] < K.turns && !(f.kind === 'hound' && f.slow > 0) && (K.reach < 3 || (direct && (f.kind !== 'hound' || (d > 1.6 && clearRun(f.x, f.z, dx / d, dz / d, d - 0.6))))) && !(f.kind === 'priest' && state.marked > 1) && (!K.keep || inPicture(f, camera));
     if (ready) {
       busy[f.kind] += 1;
       Object.assign(f, { act: 'attack', u: 0, length: K.swing, struck: false, line: f.yaw });
@@ -579,7 +758,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     const m = Math.hypot(mx, mz);
     if (m > 1) { mx /= m; mz /= m; }
     const settled = direct && f.kind !== 'hound' && (K.keep ? !dx && !dz : d < K.reach * 0.95) && Math.hypot(sx, sz) < 0.25;
-    if (!settled) walk(f, mx, mz, K.speed * f.pace * (seen ? 1 : 0.5) * (state.marked > 0 ? RULES.glyph.haste : 1), dt); else walk(f, 0, 0, 0, dt);
+    if (!settled) walk(f, mx, mz, K.speed * f.pace * (f.slow > 0 ? RULES.slowed : 1) * (seen ? 1 : 0.6) * (state.marked > 0 ? RULES.glyph.haste : 1), dt); else walk(f, 0, 0, 0, dt);
     face(f, direct && f.kind !== 'hound' ? Math.atan2(target.x - f.x, target.z - f.z) : Math.atan2(mx, mz), dt, f.kind === 'shield' ? RULES.guard.turn : 10);
     return settled ? 0 : Math.min(1, m) * (seen ? 1 : 0.5);
   }
@@ -690,17 +869,44 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   const m4 = new THREE.Matrix4(), at = new THREE.Vector3(), size = new THREE.Vector3(), flat = new THREE.Quaternion(), side = new THREE.Vector3();
   return {
     state, foes, scout, input, herbs,
-    pressBurst(): void { if (state.bursts < 1) { sound.empty(); state.hint = 1; } else buffer.burst = 0.35; },
-    pressDodge(): void { buffer.dodge = 0.2; },
-    drink(): void {
-      if (state.mood === 'dead') return;
-      if (!state.draughts || state.hp >= state.maxHp) { sound.empty(); return; }
-      state.draughts -= 1;
-      state.hp = Math.min(state.maxHp, state.hp + RULES.draught.heal);
-      fx.burst(hero.position.x, hero.position.y + 1.2, hero.position.z, 0x7fffb0, 14, 3.4);
-      pop(`+${RULES.draught.heal}`, '#8dffb8', hero.position.x, hero.position.y + 2.6, hero.position.z, 1.2);
-      sound.drink();
+    pressDodge(): void { if (!state.mixing) buffer.dodge = 0.2; },
+    /** Blast, escape or body: whatever she has in that slot. */
+    use(slot: Exclude<Slot, 'attack'>): void {
+      if (state.mood === 'dead' || state.mixing) return;
+      const id = state.slots[slot];
+      const wasted = (id === 'heal' && state.hp >= state.maxHp) || (id === 'smoke' && state.marked > 0);
+      if (state.bag[id] < 1 || wasted) runOut(slot); else buffer[slot] = 0.35;
     },
+    /** True when a press should pick the herb beside her rather than act. */
+    canGather(): boolean { return state.picking !== null && quiet() && !state.mixing; },
+    gather(): void { if (state.picking && !state.mixing && state.mood !== 'dead' && hero.control.gathering <= 0) { plucking = true; input.fire = false; } },
+    toggleMix(open = !state.mixing): void {
+      if (open && (!quiet() || state.offers.length)) { sound.empty(); return; }
+      if (state.mixing === open) return;
+      state.mixing = open;
+      state.brewing = null;
+      state.found = null;
+      plucking = input.fire = false;
+      sound.tick();
+    },
+    canBrew(a: HerbKind, b: HerbKind): boolean {
+      const p = mixOf(a, b);
+      return (a === b ? state.herbs[a] >= 2 : state.herbs[a] >= 1 && state.herbs[b] >= 1) && !(state.known.has(p.id) && state.bag[p.id] >= Math.round(p.max * state.mods.yield));
+    },
+    brew(a: HerbKind, b: HerbKind): boolean {
+      if (!state.mixing || state.brewing || !this.canBrew(a, b)) { sound.empty(); return false; }
+      state.herbs[a] -= 1;
+      state.herbs[b] -= 1;
+      state.found = null;
+      state.brewing = new Brew(mixOf(a, b), [a, b]);
+      heard = 0;
+      input.stir = 0;
+      return true;
+    },
+    /** One of the four beat buttons. */
+    strike(key: number): void { state.brewing?.press(key); },
+    /** Only between hunts, so what she carries into one is a decision. */
+    equip(id: PotionId): void { if (quiet() && state.known.has(id)) { state.slots[POTIONS[id].slot] = id; sound.pick(); } },
     choose(i: number): void {
       const t = state.offers[i];
       if (!t) return;
@@ -709,7 +915,6 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       taken.add(t.id);
       state.maxHp = RULES.hp + state.mods.hp;
       state.hp += state.mods.hp - hpWas;
-      hero.control.speed = state.mods.speed;
       state.offers = [];
       state.owed -= 1;
       fx.ring(hero.position.x, hero.position.z, 2.6, 0xffd87a);
@@ -721,8 +926,12 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       waiting.length = 0;
       clearArrows();
       taken.clear();
-      Object.assign(state, { mood: 'calm', hp: RULES.hp, maxHp: RULES.hp, attention: 0, bursts: RULES.burst.own, burstIn: 0, draughts: RULES.draught.start, dodge: 0, hurt: 0, trauma: 0, freeze: 0, marked: 0, kills: 0, hunts: 0, wave: 0, xp: 0, level: 1, offers: [], owed: 0, mods: mods() });
-      hero.control.speed = 1;
+      Object.assign(state, { mood: 'calm', hp: RULES.hp, maxHp: RULES.hp, attention: 0, dodge: 0, hurt: 0, trauma: 0, freeze: 0, marked: 0, kills: 0, hunts: 0, wave: 0, xp: 0, level: 1, offers: [], owed: 0, mods: mods() });
+      resetKit();
+      plucking = false;
+      pools.forEach((q) => { q.left = 0; });
+      wisps.forEach((w) => { w.age = 99; });
+      buffer.dodge = buffer.blast = buffer.escape = buffer.body = 0;
       alarmed = false;
       scoutIn = RULES.firstScout;
       hero.reset(start);
@@ -733,19 +942,26 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       state.dodge = Math.max(0, state.dodge - dt);
       state.hint = Math.max(0, state.hint - dt * 3);
       state.hurt = Math.max(0, state.hurt - dt * 2.5);
-      // The two she brews herself come back; foraged ones are extra.
-      if (state.bursts < RULES.burst.own) { state.burstIn += dt / (RULES.burst.refill * state.mods.refill); if (state.burstIn >= 1) { state.burstIn = 0; state.bursts += 1; } } else state.burstIn = 0;
+      state.hidden = Math.max(0, state.hidden - dt);
+      state.quick = Math.max(0, state.quick - dt);
+      state.strong = Math.max(0, state.strong - dt);
+      hero.control.speed = state.mods.speed * (state.quick > 0 ? RULES.quick.speed : 1);
+      hero.control.mighty = state.strong > 0 ? Math.min(1, state.strong * 2) : 0;
+      if (state.quick > 0 && hero.velocity.length() > 2 && Math.random() < dt * 30) fx.burst(hero.position.x, hero.position.y + 0.3, hero.position.z, 0xdfeaff, 1, 1.4);
+      drift(dt);
       if (state.mood === 'calm') { state.hp = Math.min(state.maxHp, state.hp + RULES.regen * dt); if (since > 1.2) offer(); }
       const chasing = state.mood === 'hunted' || state.mood === 'searching';
       hero.control.combat = chasing || input.fire;
-      if (!scout.live && state.mood === 'calm' && !state.offers.length) { scoutIn -= dt; if (scoutIn <= 0) sendScout(); }
+      if (!scout.live && state.mood === 'calm' && !state.offers.length && !state.brewing) { scoutIn -= dt; if (scoutIn <= 0) sendScout(); }
 
       buffer.dodge -= dt;
-      buffer.burst -= dt;
+      buffer.blast -= dt;
+      buffer.escape -= dt;
+      buffer.body -= dt;
       if (buffer.dodge > 0 && state.dodge <= 0 && hero.dodge()) { buffer.dodge = 0; state.dodge = RULES.dodge.cooldown * state.mods.dodge; sound.dodge(); fx.burst(hero.position.x, hero.position.y + 0.2, hero.position.z, 0xb9a88a, 6, 2.4); }
-      if (buffer.burst > 0 && burst()) buffer.burst = 0;
+      if (state.mood !== 'dead') for (const slot of ['blast', 'escape', 'body'] as const) if (buffer[slot] > 0) useSlot(slot);
       shotIn -= dt;
-      if (shotIn <= 0 && buffer.burst <= 0 && !hero.throwing && !hero.dodging && state.mood !== 'dead' && hero.control.gathering <= 0) shoot();
+      if (shotIn <= 0 && buffer.blast <= 0 && !state.mixing && !hero.throwing && !hero.dodging && state.mood !== 'dead' && hero.control.gathering <= 0) { if (state.strong > 0) punch(); else shoot(); }
       forage(dt);
 
       let crowd = foes.filter(alive).length;
@@ -756,18 +972,19 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
         crowd += 1;
         place(f, w.x + Math.random() * 0.9 - 0.45, w.z + Math.random() * 0.9 - 0.45);
       }
-      const count = foes.filter(alive).length;
+      const count = foes.filter((f) => alive(f) && !f.leaving).length;
       if (chasing) {
-        if (foes.some((f) => alive(f) && sees(f.x, f.z, 10)) || state.marked > 0) { lastSeen.copy(hero.position); unseen = 0; if (state.mood === 'searching') setMood('hunted'); } else unseen += dt;
+        // Hunting, they track her all round. Searching, they have to be looking her way.
+        const keen = state.mood === 'hunted', spotted = (f: Foe) => alive(f) && sees(f.x, f.z, keen ? 10 : RULES.searchSight) && (keen || Math.abs(wrap(Math.atan2(hero.position.x - f.x, hero.position.z - f.z) - f.yaw)) < 1.1);
+        if (state.marked > 0 || (state.hidden <= 0 && foes.some(spotted))) { lastSeen.copy(hero.position); unseen = 0; if (state.mood === 'searching') setMood('hunted'); } else unseen += dt;
         fieldIn -= dt;
         if (fieldIn <= 0) { spread(fields.hunt, lastSeen.x, lastSeen.z); fieldIn = 0.18; }
         waveClock += dt;
-        const wave = RULES.waves[state.wave - 1], more = alarmed && state.wave < RULES.waves.length;
-        if (state.mood === 'hunted' && more && wave && !waiting.length && (waveClock > wave.next + wave.over || (count <= RULES.overlap && waveClock > wave.over + 0.6))) sendWave();
+        const wave = RULES.waves[state.wave - 1] ?? RULES.flood, more = alarmed && (state.wave < RULES.waves.length || state.hunts > 0);
+        if (state.mood === 'hunted' && more && !waiting.length && (waveClock > wave.next + wave.over || (count <= RULES.overlap && waveClock > wave.over + 0.6))) sendWave();
         else if (!count && !waiting.length && !more) setMood('calm');
         else if (state.mood === 'hunted' && unseen > RULES.lose) setMood('searching');
         else if (state.mood === 'searching' && since > RULES.search) {
-          foes.forEach((f) => { if (alive(f)) Object.assign(f, { act: 'dead', u: 0.72, length: 1.5 }); });
           setMood('calm');
         }
       }
@@ -783,9 +1000,19 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       foes.forEach((f, i) => {
         if (!f.live) return;
         const K = KINDS[f.kind];
-        f.rise = Math.min(1, f.rise + dt * 2.4);
+        f.slow = Math.max(0, f.slow - dt);
+        f.rise = f.leaving > 0 && f.leaving < 0.6 ? f.leaving / 0.6 : Math.min(1, f.rise + dt * 2.4);
         let pace = 0;
-        if (f.act === 'move') {
+        if (f.leaving > 0 && f.act !== 'dead') {
+          // Gives up and trudges off, then the woods close behind him.
+          f.leaving -= dt;
+          if (f.leaving <= 0) { f.live = false; f.body.root.visible = false; return; }
+          const yaw = Math.atan2(f.x - hero.position.x, f.z - hero.position.z) + Math.sin(i * 2.1) * 0.6;
+          face(f, yaw, dt, 4);
+          walk(f, Math.sin(f.yaw), Math.cos(f.yaw), 2.6, dt);
+          f.act = 'move';
+          pace = 0.55;
+        } else if (f.act === 'move') {
           if (f === scout && !alarmed && !chasing && state.mood !== 'dead') pace = patrol(f, dt);
           else if (chasing) pace = hunt(f, i, dt, busy, camera);
           else walk(f, 0, 0, 0, dt);
@@ -838,12 +1065,12 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       mark.position.set(hero.position.x, hero.position.y + 3, hero.position.z);
       // Shrinks away as it wears off.
       mark.scale.setScalar(0.85 + 0.55 * (state.marked / RULES.glyph.lasts) + Math.sin(clock * 9) * 0.04);
-      const big = state.bursts >= 1;
+      const big = state.bag[state.slots.blast] >= 1 && !state.mixing;
       if (big && !bigHeld) reticle.scale.setScalar(4);
       bigHeld = big;
       aimBurst(burstSpot);
       reticle.position.set(burstSpot.x, burstSpot.y + 0.1, burstSpot.z);
-      reticle.scale.setScalar(THREE.MathUtils.lerp(reticle.scale.x, RULES.burst.radius * state.mods.burstSize, Math.min(1, dt * 12)));
+      reticle.scale.setScalar(THREE.MathUtils.lerp(reticle.scale.x, (state.slots.blast === 'thunder' ? RULES.thunder.radius : RULES.burst.radius) * state.mods.burstSize, Math.min(1, dt * 12)));
       reticle.material.opacity = state.mood === 'dead' ? 0 : big ? (chasing ? 0.6 : 0.26) : 0.09;
 
       const watching = scout.live && scout.act === 'move' && !chasing && state.mood !== 'dead';

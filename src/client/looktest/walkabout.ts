@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { createAlchemist } from './alchemist.ts';
 
 export interface Blocker { x: number; z: number; r: number; /** Too low to hide behind. */ low?: boolean }
-export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** Checked along the flight; return a point to burst there. */ touch?: (from: THREE.Vector3, to: THREE.Vector3) => THREE.Vector3 | null; /** A second vial, thrown together with the first. */ also?: () => THREE.Vector3; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
+export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** Checked along the flight; return a point to burst there. */ touch?: (from: THREE.Vector3, to: THREE.Vector3) => THREE.Vector3 | null; /** A second vial, thrown together with the first. */ also?: () => THREE.Vector3; /** Bare hands: lands at the moment of the swing, with nothing thrown. */ melee?: boolean; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
 interface Vial { mesh: THREE.Mesh; toss: Toss; from: THREE.Vector3; to: THREE.Vector3; age: number; time: number }
 
 /** Movement numbers, in metres and seconds. */
@@ -32,9 +32,9 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
   for (let i = 0; i < N * N; i += 1) open[i] = free(mid(i % N), mid(Math.floor(i / N))) ? 1 : 0;
 
   const vel = new THREE.Vector2(), steer = new THREE.Vector2(), aim = new THREE.Vector3(p.x, 0, p.z + 4), push = new THREE.Vector2();
-  const control = { sneaking: false, /** Face the cursor even while running. */ combat: false, down: false, speed: 1, gathering: 0 };
+  const control = { sneaking: false, /** Face the cursor even while running. */ combat: false, down: false, speed: 1, gathering: 0, /** Swollen with strength, 0..1. */ mighty: 0 };
   const dash = { x: 0, z: 0, left: 0, safe: 0 };
-  let facing = 0.35, toss: Toss | null = null, pop = 0;
+  let facing = 0.35, toss: Toss | null = null, pop = 0, bulk = 0;
   const vials: Vial[] = [];
   const vialShape = new THREE.SphereGeometry(0.11, 10, 7);
   const glows = new Map<THREE.Color, THREE.MeshBasicMaterial>();
@@ -96,7 +96,7 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
         if (dash.left <= 0) vel.setLength(top * Math.min(1, steer.length()));
       } else {
         // Quick to start, quicker to stop: tight, but not robotic.
-        const wantX = steer.x * top, wantZ = steer.y * top, rate = 1 - Math.exp(-(steer.lengthSq() > 0 ? MOVE.start : MOVE.stop) * dt);
+        const go = control.gathering > 0 ? 0 : top, wantX = steer.x * go, wantZ = steer.y * go, rate = 1 - Math.exp(-(steer.lengthSq() > 0 && control.gathering <= 0 ? MOVE.start : MOVE.stop) * dt);
         vel.x += (wantX - vel.x) * rate;
         vel.y += (wantZ - vel.y) * rate;
       }
@@ -119,9 +119,15 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
       // Squash when hit, stretch along a dodge, then settle.
       pop = Math.max(0, pop - dt * 5);
       const stretch = dash.left > 0 ? 0.14 : 0, sq = pop * pop * 0.2;
-      her.root.scale.set(1.08 * (1 + sq - stretch * 0.5), 1.08 * (1 - sq - stretch * 0.6), 1.08 * (1 + sq + stretch));
+      bulk += (control.mighty - bulk) * Math.min(1, dt * 9);
+      const big = 1.08 * (1 + bulk * 0.32);
+      her.root.scale.set(big * (1 + sq - stretch * 0.5), big * (1 - sq - stretch * 0.6), big * (1 + sq + stretch));
 
-      if (her.released && toss) {
+      if (her.released && toss?.melee) {
+        const t = toss;
+        toss = null;
+        t.land(p);
+      } else if (her.released && toss) {
         let glow = glows.get(toss.colour);
         if (!glow) glows.set(toss.colour, (glow = new THREE.MeshBasicMaterial({ color: toss.colour })));
         const from = her.hand(new THREE.Vector3());
