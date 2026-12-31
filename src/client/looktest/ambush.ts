@@ -9,6 +9,7 @@ import { createFoe, FOE_KINDS, type FoeAct, type FoeBody, type FoeKind } from '.
 import { createFx } from './fx.ts';
 import { sound } from './sound.ts';
 import { HERBS, HERB_KINDS, POTIONS, POTION_LIST, SLOTS, mixOf, type HerbKind, type Potion, type PotionId, type Slot } from './potions.ts';
+import { CACHES, GATE, PATCHES, POSTS, SITES, roads, type SiteId } from './world.ts';
 import type { Walkabout } from './walkabout.ts';
 
 /** Every number here is a guess to tune by playing. */
@@ -34,19 +35,23 @@ export const RULES = {
     { crew: { thrall: 9, hound: 3, archer: 3, shield: 2, priest: 1, brute: 1 }, sides: 6, over: 3, next: 99 },
   ] as { crew: Partial<Record<FoeKind, number>>; sides: number; over: number; next: number }[],
   /** How many of each can exist, and how many can be on the field together. */
-  pool: { scout: 1, thrall: 14, hound: 5, archer: 4, shield: 4, priest: 2, brute: 2 } as Record<FoeKind, number>, field: 20,
+  pool: { scout: 4, thrall: 20, hound: 8, archer: 6, shield: 6, priest: 2, brute: 2 } as Record<FoeKind, number>, field: 20,
   /** 1 aims exactly at where she is heading, 0 at where she stands. */
   lead: 0.85,
-  /** From the second hunt on, these keep coming until she gets away. */
-  flood: { crew: { thrall: 8, hound: 2, archer: 2, shield: 1 }, sides: 6, over: 3, next: 13 } as { crew: Partial<Record<FoeKind, number>>; sides: number; over: number; next: number },
+  /** With all three petals in her pack, these keep coming until she is home. */
+  flood: { crew: { thrall: 8, hound: 2, archer: 2, shield: 1 }, sides: 6, over: 3, next: 11 } as { crew: Partial<Record<FoeKind, number>>; sides: number; over: number; next: number },
   hound: { leap: 17, circle: 4.3 }, arrow: { speed: 17, range: 12 }, guard: { halfArc: 1.05, turn: 2.6 },
   /** The Priest's mark: while it lasts, the pack is faster and always knows where she is. */
   glyph: { radius: 2.6, lasts: 7, haste: 1.28 },
-  /** Each hunt survived makes the next one this much bigger. */
-  growth: 0.22, overlap: 7,
-  lose: 4, search: 6, searchSight: 5.8, firstScout: 7, nextScout: 16, trail: 24,
+  /** Each night in a row makes every wave this much bigger. */
+  growth: 0.35, overlap: 7,
+  lose: 4, search: 6, searchSight: 5.8, firstScout: 14, nextScout: 14, /** Seconds before a Scout comes to look where she is. Each petal shortens it. */ trail: 55,
   xp: { thrall: 5, scout: 12, hound: 9, archer: 11, shield: 14, priest: 20, brute: 35 } as Record<FoeKind, number>, /** For getting away: this much, plus this much for each enemy left behind. */ escape: 40, perHunter: 6, levels: [130, 380, 720, 1150, 1650, 2250],
-  herbs: 14, gather: 0.42, pluck: 2, regrow: 20,
+  gather: 0.42, regrow: 55, petal: 1.1, cache: 0.8,
+  /** Guards see less far than a Scout, but there are more of them. */
+  guardSight: 7.6, rouse: 9,
+  /** Seconds at the gate to get through it, and with all three petals. */
+  leave: 1.8, leaveLast: 3.4,
 };
 interface Kind {
   hp: number; speed: number; radius: number; height: number; bar: number;
@@ -75,7 +80,7 @@ const KINDS: Record<FoeKind, Kind> = {
   // Bars the way out.
   brute: { hp: 420, speed: 3.4, radius: 0.85, height: 2.7, bar: 1.6, reach: 2.4, keep: 0, blow: 1.9, damage: 32, swing: 1.6, hit: 0.55, rest: 1.2, turns: 2, weight: 0.22, steady: true },
 };
-export type Mood = 'calm' | 'noticed' | 'hunted' | 'searching' | 'dead';
+export type Mood = 'home' | 'calm' | 'noticed' | 'hunted' | 'searching' | 'dead';
 
 const mods = () => ({ damage: 0, haste: 1, splash: 1, twin: false, burstSize: 1, yield: 1, speed: 1, dodge: 1, hp: 0, sip: 1 });
 type Mods = ReturnType<typeof mods>;
@@ -92,34 +97,44 @@ export const TALENTS: Talent[] = [
   { id: 'hide', name: 'Tough Hide', text: '+45 health', icon: 'items/ironbark_charm.svg', apply: (m) => { m.hp += 45; } },
 ];
 
+interface PostState { x: number; z: number; r: number; site?: SiteId; crew: Partial<Record<FoeKind, number>>; left: Partial<Record<FoeKind, number>>; awake: boolean }
 interface Foe {
   kind: FoeKind; body: FoeBody; live: boolean; hp: number; x: number; z: number; yaw: number; act: FoeAct; u: number; length: number;
+  /** Hunters chase her. Guards keep to their post. Scouts walk the roads. */
+  role: 'hunter' | 'guard' | 'scout'; post: PostState | null; field: Float32Array | null; trail: number;
   rest: number; struck: boolean; /** The direction an attack is committed to. */ line: number; pushX: number; pushZ: number; wait: number; rise: number; /** Seconds of slowness left. */ slow: number; /** Giving up: walks off into the woods. */ leaving: number; aware: number; pace: number; goal: THREE.Vector3 | null; blowX: number; blowZ: number;
 }
-interface Herb { kind: HerbKind; x: number; z: number; group: THREE.Object3D; ready: boolean; regrow: number; grown: number }
+interface Herb { patch: (typeof PATCHES)[number]; kind: HerbKind; x: number; z: number; group: THREE.Object3D; ready: boolean; regrow: number; grown: number }
+/** Things to find that are not herbs. */
+interface Find { kind: 'petal' | 'cache'; site?: SiteId; x: number; z: number; group: THREE.Object3D; ready: boolean }
 
-export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: number; z: number; s: number }[], soft: THREE.Texture, haze: THREE.Texture, plant: (kind: HerbKind) => THREE.Object3D) {
+export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: number; z: number; s: number }[], soft: THREE.Texture, haze: THREE.Texture, plant: (kind: HerbKind | 'petal' | 'cache') => THREE.Object3D) {
   const { open, N, mid, cellOf, heightAt } = hero;
   const fx = createFx(scene, heightAt, soft);
   const state = {
     mood: 'calm' as Mood, hp: RULES.hp, maxHp: RULES.hp, attention: 0, dodge: 0,
     /** Uses left of every potion she has brewed, and the one in each slot. */
     bag: {} as Record<PotionId, number>, slots: {} as Record<Slot, PotionId>, known: new Set<PotionId>(), herbs: {} as Record<HerbKind, number>,
+    /** How many of the uses in the bag are masterwork, and which recipes she could brew in her sleep. */
+    fine: {} as Record<PotionId, number>, mastered: new Set<PotionId>(),
     mixing: false, brewing: null as Brew | null, found: null as PotionId | null,
+    /** Moonpetals in her pack, how far through the gate she is, and which night in a row this is. */
+    petals: 0, leaving: 0, night: 1, clock: 0, watcher: null as Foe | null,
     hidden: 0, quick: 0, strong: 0, /** They will not stop coming. */ flood: false, nudge: null as Slot | null,
     hurt: 0, trauma: 0, freeze: 0, kills: 0, hunts: 0, hunters: 0, wave: 0, xp: 0, level: 1, offers: [] as Talent[], owed: 0, hint: 0, marked: 0, mods: mods(),
     /** Set while a herb is in reach: how far picking it has got. */
-    picking: null as { x: number; z: number; u: number } | null,
+    picking: null as { x: number; z: number; u: number; kind: 'herb' | 'petal' | 'cache' } | null,
   };
   function resetKit(): void {
-    for (const p of POTION_LIST) state.bag[p.id] = RULES.kit[p.id] ?? 0;
+    for (const p of POTION_LIST) { state.bag[p.id] = RULES.kit[p.id] ?? 0; state.fine[p.id] = 0; }
     for (const h of HERB_KINDS) state.herbs[h] = 0;
     state.slots = { attack: 'acid', blast: 'fire', escape: 'smoke', body: 'heal' };
-    state.known = new Set(Object.keys(RULES.kit) as PotionId[]);
-    Object.assign(state, { mixing: false, brewing: null, found: null, hidden: 0, quick: 0, strong: 0, flood: false, nudge: null });
+    Object.assign(state, { petals: 0, leaving: 0, clock: 0, watcher: null, mixing: false, brewing: null, found: null, hidden: 0, quick: 0, strong: 0, flood: false, nudge: null });
   }
+  const learn = () => { state.known = new Set(Object.keys(RULES.kit) as PotionId[]); state.mastered = new Set(); };
+  learn();
   resetKit();
-  let trail = 0, since = 0, unseen = 0, shotIn = 0, scoutIn = RULES.firstScout, beat = 0, beats = 0, fieldIn = 0, alarmed = false, waveClock = 0, gapYaw = 0, clock = 0, bigHeld = false;
+  let since = 0, unseen = 0, /** Seconds since anyone last managed to attack. */ dull = 0, shotIn = 0, scoutIn = RULES.firstScout, beat = 0, beats = 0, fieldIn = 0, alarmed = false, waveClock = 0, gapYaw = 0, clock = 0, bigHeld = false;
   const lastSeen = new THREE.Vector3();
   const waiting: { kind: FoeKind; at: number; x: number; z: number }[] = [];
   const input = { fire: false, /** Stirring speed, radians a second, clockwise. */ stir: 0 };
@@ -131,11 +146,10 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       const body = createFoe(kind, foes.length + 1);
       body.root.visible = false;
       scene.add(body.root);
-      foes.push({ kind, body, live: false, hp: 0, x: 0, z: 0, yaw: 0, act: 'move', u: 0, length: 1, rest: 0, struck: false, line: 0, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, pace: 1, goal: null, blowX: 0, blowZ: 0 });
+      foes.push({ kind, body, role: 'hunter', post: null, field: kind === 'scout' ? new Float32Array(N * N) : null, trail: 0, live: false, hp: 0, x: 0, z: 0, yaw: 0, act: 'move', u: 0, length: 1, rest: 0, struck: false, line: 0, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, pace: 1, goal: null, blowX: 0, blowZ: 0 });
     }
   };
   for (const kind of FOE_KINDS) recruit(kind, RULES.pool[kind]);
-  const scout = foes[0]!;
   const alive = (f: Foe) => f.live && f.act !== 'dead';
 
   // ---- Shared dressing ---------------------------------------------------------------------
@@ -156,10 +170,13 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   const coneShape = new THREE.BufferGeometry();
   coneShape.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array((RAYS + 2) * 3), 3));
   coneShape.setIndex(Array.from({ length: RAYS }, (_, i) => [0, i + 1, i + 2]).flat());
-  const cone = new THREE.Mesh(coneShape, new THREE.MeshBasicMaterial({ color: 0xffd87a, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }));
-  cone.frustumCulled = false;
-  cone.renderOrder = 3;
-  scene.add(cone);
+  const cones = Array.from({ length: 10 }, () => {
+    const mesh = new THREE.Mesh(coneShape.clone(), new THREE.MeshBasicMaterial({ color: 0xffd87a, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    scene.add(mesh);
+    return mesh;
+  });
   // Where the burst will land, always under the cursor.
   const reticle = new THREE.Mesh(new THREE.RingGeometry(0.955, 1, 56).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffb45a, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false }));
   reticle.renderOrder = 4;
@@ -196,7 +213,14 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   };
 
   // ---- Senses ---------------------------------------------------------------------------------
-  const walls = hero.blockers.filter((b) => !b.low && b.r >= 0.6);
+  let around: Walkabout['near'] | null = null, walls: Walkabout['near'] = [], cover: typeof trunks = [];
+  function lookRound(): void {
+    if (around === hero.near) return;
+    around = hero.near;
+    walls = around.filter((b) => !b.low && b.r >= 0.6);
+    cover = trunks.filter((t) => Math.hypot(t.x - hero.position.x, t.z - hero.position.z) < 24);
+  }
+  lookRound();
   function reachOf(x: number, z: number, dx: number, dz: number, far: number): number {
     let best = far;
     for (const b of walls) {
@@ -211,9 +235,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     const dx = hero.position.x - x, dz = hero.position.z - z, d = Math.hypot(dx, dz);
     return d < far && (d < 1 || reachOf(x, z, dx / d, dz / d, d) >= d - 0.05);
   }
-  const fields = { hunt: new Float32Array(N * N), scout: new Float32Array(N * N) };
+  const fields = { hunt: new Float32Array(N * N), home: new Float32Array(N * N) };
   const queue = new Int32Array(N * N);
-  function spread(field: Float32Array, x: number, z: number): void {
+  function spread(field: Float32Array, x: number, z: number, limit = 1e5): void {
     field.fill(1e6);
     let head = 0, tail = 0;
     const cx = cellOf(x), cz = cellOf(z);
@@ -226,6 +250,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     }
     while (head < tail) {
       const c = queue[head++]!, x0 = c % N, z0 = (c - x0) / N, next = field[c]! + 1;
+      if (next > limit) return;
       for (let k = 0; k < 4; k += 1) {
         const nx = x0 + (k === 0 ? 1 : k === 1 ? -1 : 0), nz = z0 + (k === 2 ? 1 : k === 3 ? -1 : 0);
         if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
@@ -255,49 +280,86 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     return true;
   }
 
+  spread(fields.home, 1.5, 3.6);
+  const canStand = (x: number, z: number) => { const c = cellOf(z) * N + cellOf(x); return open[c] === 1 && fields.home[c]! < 1e5; };
+  const toHer = (f: { x: number; z: number }) => Math.hypot(f.x - hero.position.x, f.z - hero.position.z);
+
   // ---- Arrivals ----------------------------------------------------------------------------------
   function place(f: Foe, x: number, z: number): void {
-    Object.assign(f, { live: true, hp: KINDS[f.kind].hp, x, z, yaw: Math.atan2(hero.position.x - x, hero.position.z - z), act: 'move', u: 0, rest: 0.25, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, goal: null, pace: f.kind === 'thrall' ? 0.88 + Math.random() * 0.36 : 1 });
+    Object.assign(f, { live: true, hp: KINDS[f.kind].hp, x, z, yaw: Math.atan2(hero.position.x - x, hero.position.z - z), act: 'move', u: 0, rest: 0.25, pushX: 0, pushZ: 0, wait: 0, rise: 0, slow: 0, leaving: 0, aware: 0, goal: null, role: 'hunter', post: null, pace: f.kind === 'thrall' ? 0.88 + Math.random() * 0.36 : 1 });
     f.body.root.visible = true;
   }
-  function sendScout(): void {
-    trail = 0;
-    spread(fields.hunt, hero.position.x, hero.position.z);
-    let best = -1, score = -1e9;
-    for (let i = 0; i < 400; i += 1) {
-      const c = Math.floor(Math.random() * N * N), x = mid(c % N), z = mid(Math.floor(c / N)), d = Math.hypot(x - hero.position.x, z - hero.position.z);
-      if (!open[c] || fields.hunt[c]! > 1e5 || d < 11 || d > 19) continue;
-      const s = -Math.abs(d - 14) + (sees(x, z, 30) ? -4 : 0);
-      if (s > score) { score = s; best = c; }
+  const posts: PostState[] = POSTS.map((p) => ({ ...p, left: { ...p.crew }, awake: false }));
+  /** People a place as she comes near, and lets it rest again once she is far away. */
+  function mind(): void {
+    for (const p of posts) {
+      const d = toHer(p);
+      if (!p.awake && d < 30) {
+        p.awake = true;
+        for (const [kind, n] of Object.entries(p.left) as [FoeKind, number][]) for (let i = 0; i < n; i += 1) {
+          const f = foes.find((o) => o.kind === kind && !o.live);
+          if (!f) continue;
+          let x = p.x, z = p.z;
+          for (let t = 0; t < 60; t += 1) {
+            const a = Math.random() * 6.28, q = p.r * (0.4 + Math.random() * 0.6);
+            x = p.x + Math.cos(a) * q;
+            z = p.z + Math.sin(a) * q;
+            if (canStand(x, z) && !foes.some((o) => o.live && Math.hypot(o.x - x, o.z - z) < 1.3)) break;
+          }
+          place(f, x, z);
+          Object.assign(f, { role: 'guard', post: p, yaw: Math.random() * 6.28, rise: 1, wait: Math.random() * 3 });
+        }
+      } else if (p.awake && d > 40) {
+        p.awake = false;
+        for (const f of foes) if (f.live && f.role === 'guard' && f.post === p) { f.live = false; f.body.root.visible = false; }
+      }
     }
-    if (best >= 0) place(scout, mid(best % N), mid(Math.floor(best / N)));
   }
-  function sendWave(): void {
-    const wave = RULES.waves[state.wave] ?? (state.hunts ? RULES.flood : null);
-    if (!wave) return;
-    state.flood = state.wave >= RULES.waves.length;
+  /** The wood closes ranks: places she has thinned out are partly refilled, away from her. */
+  function restock(): void {
+    for (const p of posts) if (!p.awake) for (const [kind, n] of Object.entries(p.crew) as [FoeKind, number][]) p.left[kind] = Math.max(p.left[kind] ?? 0, Math.ceil(n * 0.6));
+  }
+  function sendScout(): void {
+    const f = foes.find((o) => o.kind === 'scout' && !o.live);
+    if (!f) return;
+    let bx = 0, bz = 0, score = -1e9;
+    for (let i = 0; i < 300; i += 1) {
+      const a = Math.random() * 6.28, d = 18 + Math.random() * 9, x = hero.position.x + Math.cos(a) * d, z = hero.position.z + Math.sin(a) * d;
+      if (Math.abs(x) > 46 || Math.abs(z) > 46 || !canStand(x, z)) continue;
+      const s = Math.random() * 3 + (sees(x, z, 40) ? -6 : 0) + Math.min(4, foes.reduce((m, o) => (o.live && o.role === 'scout' ? Math.min(m, Math.hypot(o.x - x, o.z - z)) : m), 40) * 0.2);
+      if (s > score) { score = s; bx = x; bz = z; }
+    }
+    if (score > -1e9) { place(f, bx, bz); Object.assign(f, { role: 'scout', post: null, trail: 0, goal: null, wait: 0.5 }); }
+  }
+  /** How many waves one alarm brings. With all three petals there is no end to it. */
+  const most = () => (state.petals >= 3 ? 1e9 : 1 + state.petals);
+  function sendWave(delay = 0): void {
+    if (state.wave >= most()) return;
+    const wave = RULES.waves[state.wave] ?? RULES.flood;
+    state.flood = state.petals >= 3;
     state.wave += 1;
     waveClock = 0;
-    spread(fields.hunt, hero.position.x, hero.position.z);
+    spread(fields.hunt, hero.position.x, hero.position.z, 90);
     const ways = Array.from({ length: 6 }, () => ({ cell: -1, score: -1e9 }));
-    for (let c = 0; c < N * N; c += 1) {
+    for (let j = cellOf(hero.position.z - 17); j <= cellOf(hero.position.z + 17); j += 1) for (let i = cellOf(hero.position.x - 17); i <= cellOf(hero.position.x + 17); i += 1) {
+      const c = j * N + i;
       if (!open[c] || fields.hunt[c]! > 1e5) continue;
       const x = mid(c % N), z = mid(Math.floor(c / N)), dx = x - hero.position.x, dz = z - hero.position.z, d = Math.hypot(dx, dz);
       if (d < 9.5 || d > 17) continue;
-      const cover = trunks.reduce((m, t) => Math.min(m, Math.hypot(t.x - x, t.z - z)), 9);
-      const s = -Math.abs(d - 11.5) - cover * 1.2 - fields.hunt[c]! * 0.05;
+      const shade = cover.reduce((m, t) => Math.min(m, Math.hypot(t.x - x, t.z - z)), 9);
+      const s = -Math.abs(d - 11.5) - shade * 1.2 - fields.hunt[c]! * 0.05;
       const k = Math.min(5, Math.floor(((Math.atan2(dz, dx) + Math.PI) / (Math.PI * 2)) * 6));
       if (s > ways[k]!.score) ways[k] = { cell: c, score: s };
     }
     const doors = ways.filter((w) => w.cell >= 0).sort(() => Math.random() - 0.5).slice(0, wave.sides);
     if (!doors.length) return;
-    const crew = (Object.entries(wave.crew) as [FoeKind, number][]).flatMap(([kind, n]) => Array.from({ length: Math.min(RULES.pool[kind] + 4, Math.round(n * (1 + RULES.growth * Math.min(4, state.hunts)))) }, (_, k) => ({ kind, order: k / n + Math.random() * 0.3 })));
+    const crew = (Object.entries(wave.crew) as [FoeKind, number][]).flatMap(([kind, n]) => Array.from({ length: Math.min(RULES.pool[kind] + 4, Math.round(n * (1 + RULES.growth * Math.min(4, state.night - 1)))) }, (_, k) => ({ kind, order: k / n + Math.random() * 0.3 })));
     crew.sort((a, b) => a.order - b.order).forEach(({ kind }, i) => {
       const c = doors[i % doors.length]!.cell;
-      waiting.push({ kind, at: clock + (i / crew.length) * wave.over, x: mid(c % N), z: mid(Math.floor(c / N)) });
+      waiting.push({ kind, at: clock + delay + (i / crew.length) * wave.over, x: mid(c % N), z: mid(Math.floor(c / N)) });
     });
     if (wave.crew.hound) sound.growl();
-    if (state.wave > 1) { sound.horn(); shake(0.35); }
+    if (state.wave > 1 || delay) { sound.horn(); shake(0.35); }
   }
   const shake = (t: number) => { state.trauma = Math.min(1, state.trauma + t); };
 
@@ -315,6 +377,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     if (f.hp <= 0) {
       Object.assign(f, { act: 'dead', u: 0, length: 0.95 });
       state.kills += 1;
+      if (f.post) f.post.left[f.kind] = Math.max(0, (f.post.left[f.kind] ?? 0) - 1);
+      // A body dropping nearby makes the others look up.
+      if (f.role !== 'hunter') for (const o of foes) if (alive(o) && o.role !== 'hunter' && Math.hypot(o.x - f.x, o.z - f.z) < 6) o.aware = Math.min(0.95, o.aware + 0.5);
       fx.burst(f.x, y + K.height * 0.5, f.z, f.kind === 'brute' ? 0x7f9a5a : 0xb5a078, f.kind === 'brute' ? 26 : 8, f.kind === 'brute' ? 6 : 4.2);
       fx.motes(f.x, y + 0.8, f.z, f.kind === 'brute' ? 9 : f.kind === 'thrall' ? 2 : 4);
       gain(RULES.xp[f.kind]);
@@ -329,10 +394,11 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
         f.rest = Math.max(f.rest, K.keep ? 0.8 : 0.25);
       }
       sound.hit();
+      if (f.role !== 'hunter') f.aware = 1;
     }
   }
   function hurtHero(damage: number, x: number, z: number): void {
-    if (state.mood === 'dead' || hero.safe) return;
+    if (state.mood === 'dead' || state.mood === 'home' || hero.safe) return;
     if (state.strong > 0) damage *= RULES.strong.tough;
     plucking = false;
     state.hp = Math.max(0, state.hp - damage);
@@ -366,12 +432,13 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     const was = state.mood;
     state.mood = m;
     since = 0;
+    if (m === 'hunted') dull = 0;
     if (m === 'hunted' && state.brewing && !state.brewing.grade) for (const h of state.brewing.herbs) state.herbs[h] += 1; // snatched off the burner in time
-    if (m === 'hunted' || m === 'dead') { state.mixing = false; state.brewing = null; }
+    if (m === 'hunted' || m === 'dead' || m === 'home') { state.mixing = false; state.brewing = null; }
     if (m === 'calm' || m === 'dead') { state.flood = false; state.marked = 0; clearArrows(); }
     if (m === 'calm' && (was === 'hunted' || was === 'searching')) {
-      if (was === 'searching') {
-        const left = foes.filter(alive);
+      if (was === 'searching' || foes.some((f) => alive(f) && f.role === 'hunter')) {
+        const left = foes.filter((f) => alive(f) && f.role === 'hunter');
         const xp = RULES.escape + RULES.perHunter * left.length;
         gain(xp);
         pop(`+${xp}`, '#8ff5d8', hero.position.x, hero.position.y + 2.8, hero.position.z, 1.5);
@@ -393,8 +460,10 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   type Basic = 'acid' | 'frost' | 'rust' | 'bottle';
   /** True while his shield is between him and that point. */
   const guards = (f: Foe, x: number, z: number) => f.kind === 'shield' && f.body.guard && f.act !== 'stagger' && Math.abs(wrap(Math.atan2(x - f.x, z - f.z) - f.yaw)) < RULES.guard.halfArc;
-  function splashAt(p: THREE.Vector3, main: Foe | null, damage: number, vial: Basic): void {
-    const radius = RULES.shot.splash * state.mods.splash;
+  function splashAt(p: THREE.Vector3, main: Foe | null, damage: number, vial: Basic, star: boolean): void {
+    const radius = RULES.shot.splash * state.mods.splash * (star && vial === 'acid' ? 2 : 1), share = star && vial === 'acid' ? 0.85 : RULES.shot.share;
+    if (star && vial === 'rust') damage *= 1.6;
+    if (star) fx.burst(p.x, p.y + 0.2, p.z, 0xffe08a, 5, 4);
     const shielded = main && guards(main, hero.position.x, hero.position.z);
     if (shielded && vial !== 'rust') {
       // Glass on iron: nothing behind the shield is touched.
@@ -404,9 +473,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       sound.clang();
       return;
     }
-    const chill = (f: Foe) => { if (vial === 'frost') { f.slow = RULES.vial.chill; fx.burst(f.x, heightAt(f.x, f.z) + 0.5, f.z, 0xbfeaff, 3, 2.2); } };
+    const chill = (f: Foe) => { if (vial === 'frost') { f.slow = RULES.vial.chill; if (star && alive(f) && f.act !== 'horn') Object.assign(f, { act: 'stagger', u: 0, length: 1 }); fx.burst(f.x, heightAt(f.x, f.z) + 0.5, f.z, 0xbfeaff, 3, 2.2); } };
     if (main) { hurtFoe(main, damage, hero.position.x, hero.position.z, 3.2, damage >= 60 || Boolean(shielded)); chill(main); }
-    for (const f of foes) if (f !== main && alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) hurtFoe(f, main ? damage * RULES.shot.share : damage, p.x, p.z, 2.4, false), chill(f);
+    for (const f of foes) if (f !== main && alive(f) && Math.hypot(f.x - p.x, f.z - p.z) < radius + KINDS[f.kind].radius) hurtFoe(f, main ? damage * share : damage, p.x, p.z, 2.4, false), chill(f);
     if (!main) { fx.burst(p.x, p.y + 0.2, p.z, 0x9dff5a, 5, 3); sound.hit(); }
   }
   /** The first enemy a vial passes close to on this stretch of its flight. */
@@ -421,6 +490,8 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     return first;
   }
   /** Her only basic attack, and only while the player holds it: straight where they point. */
+  /** Masterwork uses go first. */
+  const takeFine = (id: PotionId) => { if (state.fine[id] < 1) return false; state.fine[id] -= 1; return true; };
   function shoot(): void {
     if (!input.fire) return;
     const from = hero.position, hidden = state.mood === 'calm' || state.mood === 'noticed';
@@ -438,15 +509,16 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     };
     const id = state.slots.attack, vial: Basic = state.bag[id] > 0 ? id as Basic : 'bottle';
     const damage = (RULES.vial[vial] + (vial === 'bottle' ? 0 : state.mods.damage)) * (hidden ? RULES.shot.sneakAttack : 1), twin = state.mods.twin && vial !== 'bottle';
+    const star = vial !== 'bottle' && state.fine[vial] > 0;
     let target: Foe | null = null;
     const ok = hero.toss({
       at: aimed(twin ? -0.09 : 0), ...(twin ? { also: aimed(0.09) } : {}), rate: 2.9 * state.mods.haste, speed: 24, arc: 0, size: 0.95, colour: vial === 'bottle' ? GLASS : GLOW[vial],
       touch: (a, b) => { target = inPath(a, b); return target ? new THREE.Vector3(target.x, heightAt(target.x, target.z) + KINDS[target.kind].height * 0.55, target.z) : null; },
-      land: (p) => { const main = target; target = null; splashAt(p, main && alive(main) ? main : null, damage, vial); },
+      land: (p) => { const main = target; target = null; splashAt(p, main && alive(main) ? main : null, damage, vial, star); },
     });
     if (!ok) return;
     state.hidden = 0;
-    if (vial !== 'bottle') { state.bag[id] -= 1; if (!state.bag[id]) runOut('attack'); }
+    if (vial !== 'bottle') { takeFine(id); state.bag[id] -= 1; if (!state.bag[id]) runOut('attack'); }
     shotIn = RULES.shot.every / state.mods.haste;
     sound.swing();
   }
@@ -487,32 +559,34 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     return true;
   }
   /** What each special potion does. Returns false if her hands are full, so the press is kept a moment. */
-  const DO: Record<Exclude<PotionId, 'acid' | 'frost' | 'rust'>, () => boolean> = {
-    fire: () => lob('fire', (p) => blast(p, RULES.burst.radius, RULES.burst.damage, RULES.burst.push, 0xffa03a, 0)),
-    thunder: () => lob('thunder', (p) => { sound.thunder(); blast(p, RULES.thunder.radius, RULES.thunder.damage, 2, 0xffe04a, RULES.thunder.stun); }),
-    tar: () => lob('tar', (p) => {
+  const DO: Record<Exclude<PotionId, 'acid' | 'frost' | 'rust'>, (star: boolean) => boolean> = {
+    fire: (star) => lob('fire', (p) => blast(p, RULES.burst.radius * (star ? 1.5 : 1), RULES.burst.damage, RULES.burst.push, 0xffa03a, 0)),
+    thunder: (star) => lob('thunder', (p) => { sound.thunder(); blast(p, RULES.thunder.radius, RULES.thunder.damage, 2, 0xffe04a, RULES.thunder.stun * (star ? 1.8 : 1)); }),
+    tar: (star) => lob('tar', (p) => {
       const pool = pools.reduce((a, b) => (a.left < b.left ? a : b));
       pool.left = RULES.tar.lasts;
+      pool.size = RULES.tar.radius * (star ? 1.6 : 1);
       pool.mesh.position.set(p.x, p.y + 0.07, p.z);
       fx.burst(p.x, p.y + 0.2, p.z, 0x3a2a40, 16, 4);
       sound.tar();
     }),
-    smoke: () => {
-      state.hidden = RULES.smoke.hides;
+    smoke: (star) => {
+      state.hidden = RULES.smoke.hides * (star ? 1.7 : 1);
       puff(hero.position);
       sound.smoke();
       if (state.mood === 'hunted') { lastSeen.copy(hero.position); setMood('searching'); }
       return true;
     },
-    quick: () => { state.quick = RULES.quick.lasts; fx.ring(hero.position.x, hero.position.z, 2, 0xe6f0ff); sound.rush(); return true; },
-    heal: () => {
-      state.hp = Math.min(state.maxHp, state.hp + RULES.heal);
+    quick: (star) => { state.quick = RULES.quick.lasts * (star ? 1.8 : 1); fx.ring(hero.position.x, hero.position.z, 2, 0xe6f0ff); sound.rush(); return true; },
+    heal: (star) => {
+      const by = star ? state.maxHp : RULES.heal;
+      state.hp = Math.min(state.maxHp, state.hp + by);
       fx.burst(hero.position.x, hero.position.y + 1.2, hero.position.z, 0x7fffb0, 14, 3.4);
-      pop(`+${RULES.heal}`, '#8dffb8', hero.position.x, hero.position.y + 2.6, hero.position.z, 1.2);
+      pop(`+${by}`, '#8dffb8', hero.position.x, hero.position.y + 2.6, hero.position.z, 1.2);
       sound.drink();
       return true;
     },
-    strong: () => { state.strong = RULES.strong.lasts; fx.ring(hero.position.x, hero.position.z, 2.6, 0xe05ad0); shake(0.4); sound.roar(); return true; },
+    strong: (star) => { state.strong = RULES.strong.lasts * (star ? 1.7 : 1); fx.ring(hero.position.x, hero.position.z, 2.6, 0xe05ad0); shake(0.4); sound.roar(); return true; },
   };
   function blast(p: THREE.Vector3, size: number, damage: number, push: number, hex: number, stun: number): void {
     const radius = size * state.mods.burstSize;
@@ -536,7 +610,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     mesh.renderOrder = 2;
     mesh.visible = false;
     scene.add(mesh);
-    return { mesh, left: 0 };
+    return { mesh, left: 0, size: RULES.tar.radius };
   });
   const wisps = Array.from({ length: 22 }, () => {
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: haze, color: 0xaebccb, transparent: true, depthWrite: false }));
@@ -570,9 +644,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     for (const p of pools) {
       p.left = Math.max(0, p.left - dt);
       p.mesh.visible = p.left > 0;
-      p.mesh.scale.setScalar(RULES.tar.radius * Math.min(1, (RULES.tar.lasts - p.left) * 5 + 0.2));
+      p.mesh.scale.setScalar(p.size * Math.min(1, (RULES.tar.lasts - p.left) * 5 + 0.2));
       p.mesh.material.opacity = 0.8 * Math.min(1, p.left);
-      if (p.left > 0) for (const f of foes) if (alive(f) && Math.hypot(f.x - p.mesh.position.x, f.z - p.mesh.position.z) < RULES.tar.radius) f.slow = Math.max(f.slow, 0.5);
+      if (p.left > 0) for (const f of foes) if (alive(f) && Math.hypot(f.x - p.mesh.position.x, f.z - p.mesh.position.z) < p.size) f.slow = Math.max(f.slow, 0.5);
     }
   }
 
@@ -580,38 +654,79 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
   const buffer = { dodge: 0, blast: 0, escape: 0, body: 0 };
   function useSlot(slot: Exclude<Slot, 'attack'>): void {
     const id = state.slots[slot] as keyof typeof DO;
-    if (state.bag[id] < 1 || !DO[id]()) return;
+    if (state.bag[id] < 1 || !DO[id](state.fine[id] > 0)) return;
+    takeFine(id);
     buffer[slot] = 0;
     state.bag[id] -= 1;
   }
 
   // ---- Herbs ---------------------------------------------------------------------------------------------------
-  const herbs: Herb[] = Array.from({ length: RULES.herbs }, (_, i) => {
-    const kind = HERB_KINDS[i % 4]!, group = plant(kind);
+  const herbs: Herb[] = PATCHES.flatMap((patch) => Array.from({ length: patch.n }, (_, i) => {
+    const kind = patch.kinds[i % patch.kinds.length]!, group = plant(kind);
     scene.add(group);
-    return { kind, x: 0, z: 0, group, ready: false, regrow: 0, grown: 0 };
-  });
+    return { patch, kind, x: 0, z: 0, group, ready: false, regrow: 0, grown: 0 };
+  }));
   function sow(h: Herb): void {
-    spread(fields.scout, 1.5, 3.6);
-    for (let t = 0; t < 900; t += 1) {
-      const c = Math.floor(Math.random() * N * N), x = mid(c % N), z = mid(Math.floor(c / N));
-      if (!open[c] || fields.scout[c]! > 1e5 || Math.hypot(x, z) > 15 || Math.hypot(x - hero.position.x, z - hero.position.z) < 5) continue;
-      if (Math.hypot(x + 1.6, z - 1.6) < 4 || herbs.some((o) => o.ready && Math.hypot(o.x - x, o.z - z) < 3)) continue;
+    const p = h.patch;
+    for (let t = 0; t < 300; t += 1) {
+      const a = Math.random() * 6.28, q = Math.sqrt(p.from ** 2 + Math.random() * (p.to ** 2 - p.from ** 2)), x = p.x + Math.cos(a) * q, z = p.z + Math.sin(a) * q;
+      if (Math.abs(x) > 45.5 || Math.abs(z) > 45.5 || !canStand(x, z) || Math.hypot(x - hero.position.x, z - hero.position.z) < 5) continue;
+      if (Math.hypot(x + 1.6, z - 1.6) < 4 || SITES.some((s) => Math.hypot(s.x - x, s.z - z) < 3) || herbs.some((o) => o.ready && Math.hypot(o.x - x, o.z - z) < 2.6)) continue;
       Object.assign(h, { x, z, ready: true, grown: 0 });
       h.group.position.set(x, heightAt(x, z), z);
       return;
     }
+    h.regrow = 5;
   }
   herbs.forEach(sow);
+  const finds: Find[] = [...SITES.map((s) => ({ kind: 'petal' as const, site: s.id, x: s.x, z: s.z })), ...CACHES.map((c) => ({ kind: 'cache' as const, x: c.x, z: c.z }))].map((f) => {
+    const group = plant(f.kind);
+    group.position.set(f.x, heightAt(f.x, f.z) + (f.kind === 'petal' ? 1 : 0.75), f.z);
+    scene.add(group);
+    return { ...f, group, ready: true };
+  });
+  function takeFind(f: Find): void {
+    f.ready = false;
+    const y = heightAt(f.x, f.z) + 1.4;
+    if (f.kind === 'cache') {
+      state.owed += 1;
+      for (const h of HERB_KINDS) state.herbs[h] += 2;
+      fx.burst(f.x, y, f.z, 0xffe08a, 18, 5);
+      pop('+2', '#ffe08a', f.x, y, f.z, 1.2);
+      sound.found();
+      return;
+    }
+    state.petals += 1;
+    gain(60);
+    fx.ring(f.x, f.z, 9, 0xbfe4ff);
+    fx.burst(f.x, y, f.z, 0xdff2ff, 30, 7);
+    sound.petal();
+    sound.roar();
+    shake(0.9);
+    restock();
+    // The whole wood hears it. Those who were guarding it are on her at once; the rest are on their way.
+    for (const o of foes) if (alive(o) && o.role !== 'hunter' && Math.hypot(o.x - f.x, o.z - f.z) < 15) { o.role = 'hunter'; o.rest = 0.5 + Math.random(); }
+    lastSeen.copy(hero.position);
+    unseen = 0;
+    setMood('hunted');
+    alarmed = true;
+    state.wave = 0;
+    waiting.length = 0;
+    sendWave(3);
+  }
   function forage(dt: number): void {
-    let near: Herb | null = null;
+    let near: Herb | Find | null = null;
+    for (const f of finds) {
+      f.group.visible = f.ready;
+      if (f.ready && Math.hypot(f.x - hero.position.x, f.z - hero.position.z) < 2) near = f;
+    }
     for (const h of herbs) {
       if (!h.ready) { h.regrow -= dt; if (h.regrow <= 0) sow(h); }
       h.grown = Math.min(1, h.grown + dt * 1.5);
       h.group.scale.setScalar(h.ready ? h.grown * (1 + Math.sin(clock * 2.4 + h.x) * 0.04) : 0);
-      if (h.ready && Math.hypot(h.x - hero.position.x, h.z - hero.position.z) < 1.5) near = h;
+      if (!near && h.ready && Math.hypot(h.x - hero.position.x, h.z - hero.position.z) < 1.5) near = h;
     }
-    const c = hero.control, h = near as Herb | null, b = state.brewing;
+    const c = hero.control, h = near as Herb | Find | null, b = state.brewing, takes = !h || 'patch' in h ? RULES.gather : h.kind === 'petal' ? RULES.petal : RULES.cache;
     if (!h || state.mood === 'dead' || hero.dodging) plucking = false;
     if (b) { // grinding a mix: hands busy, feet still
       c.gathering += dt;
@@ -619,33 +734,37 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       const news = b.events.slice(heard);
       heard += news.length;
       for (const e of news) {
-        if (e === 'plop') sound.plop(); else if (e === 'flare') sound.flare(); else if (e === 'turn') sound.turn(); else if (e === 'beats') sound.tick();
-        else if (e === 'perfect' || e === 'good' || e === 'miss') sound.beat(e, b.beats.filter((o) => o.hit).length);
+        if (e === 'plop') sound.plop(); else if (e === 'flare') sound.flare(); else if (e === 'turn') sound.turn(); else if (e === 'catch') sound.flare(); else if (e === 'beats') sound.tick();
+        else if (e === 'perfect' || e === 'good' || e === 'miss') sound.beat(e, b.round * 3 + b.beats.filter((o) => o.hit).length);
+        else if (e === 'saved') sound.beat('good', 1); else if (e === 'climb') sound.climb(b.level); else if (e === 'push') sound.push(b.round); else if (e === 'boil') { sound.smash(); shake(0.4); }
         else if (e === 'graded') { sound.grade(b.grade!); bottleUp(b); } else if (e === 'over') { state.brewing = null; break; }
       }
       if (b.phase === 'stir' && Math.random() < dt * 9 * b.needle) sound.bubble();
     } else if (h && plucking) {
       c.gathering += dt;
-      if (c.gathering >= RULES.gather) {
+      if (c.gathering >= takes && !('patch' in h)) { plucking = false; takeFind(h); }
+      else if (c.gathering >= takes && 'patch' in h) {
         plucking = false;
         h.ready = false;
         h.regrow = RULES.regrow;
-        state.herbs[h.kind] += RULES.pluck;
+        state.herbs[h.kind] += h.patch.pluck;
         fx.burst(h.x, heightAt(h.x, h.z) + 0.4, h.z, new THREE.Color(HERBS[h.kind].hex).getHex(), 12, 3.4);
-        pop(`+${RULES.pluck}`, HERBS[h.kind].hex, h.x, heightAt(h.x, h.z) + 1.4, h.z, 1.1);
+        pop(`+${h.patch.pluck}`, HERBS[h.kind].hex, h.x, heightAt(h.x, h.z) + 1.4, h.z, 1.1);
         gain(4);
         sound.pick();
       }
     }
     if (!plucking && !state.brewing) c.gathering = 0;
-    state.picking = h ? { x: h.x, z: h.z, u: plucking ? c.gathering / RULES.gather : 0 } : null;
+    state.picking = h ? { x: h.x, z: h.z, u: plucking ? c.gathering / takes : 0, kind: 'patch' in h ? 'herb' : h.kind } : null;
   }
   const quiet = () => state.mood === 'calm' || state.mood === 'noticed';
   function bottleUp(b: Brew): void {
     const p = b.potion;
     const fresh = !state.known.has(p.id), was = state.slots[p.slot];
     state.known.add(p.id);
-    state.bag[p.id] = Math.min(Math.round(p.max * state.mods.yield), state.bag[p.id] + usesFor(p, b.grade!, state.mods.yield));
+    state.bag[p.id] = Math.min(Math.round(p.max * state.mods.yield), state.bag[p.id] + usesFor(p, b.grade!, state.mods.yield * b.bonus));
+    if (b.grade === 'S') state.fine[p.id] = Math.min(state.bag[p.id], state.fine[p.id] + usesFor(p, 'S', state.mods.yield * b.bonus));
+    if (b.grade === 'S' || b.grade === 'A') state.mastered.add(p.id);
     // Goes straight to hand only if that slot has run dry.
     if (!state.bag[was]) state.slots[p.slot] = p.id;
     if (fresh) { state.found = p.id; gain(25); }
@@ -662,45 +781,54 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     f.pushZ *= Math.exp(-8 * dt);
   }
   const face = (f: Foe, yaw: number, dt: number, rate: number) => { f.yaw += wrap(yaw - f.yaw) * Math.min(1, dt * rate); };
-  const HAUNTS = [[-1.6, 5.4], [6.4, -4], [-9, 9], [3.4, 2.2], [0, -5], [-3, -5.6], [9, -9]] as const;
-
+  /** He has her. A Scout blows his horn; a guard just calls the others at his post. */
+  function rouse(f: Foe): void {
+    lastSeen.copy(hero.position);
+    unseen = 0;
+    if (f.role === 'scout') Object.assign(f, { act: 'horn', u: 0, length: RULES.horn.length, struck: false });
+    else for (const o of foes) if (alive(o) && o.role === 'guard' && Math.hypot(o.x - f.x, o.z - f.z) < RULES.rouse) { o.role = 'hunter'; o.rest = Math.random() * 0.6; }
+    f.role = 'hunter';
+    setMood('hunted');
+    sound.notice();
+    if (f.kind !== 'scout') sound.growl();
+  }
   function patrol(f: Foe, dt: number): number {
-    const dx = hero.position.x - f.x, dz = hero.position.z - f.z, d = Math.hypot(dx, dz), S = RULES.sight, sly = hero.control.sneaking;
-    const range = S.range * (sly ? S.sneakRange : 1), off = Math.abs(wrap(Math.atan2(dx, dz) - f.yaw));
-    const visible = state.hidden <= 0 && sees(f.x, f.z, range) && (off < S.halfArc || d < S.near);
-    f.aware = THREE.MathUtils.clamp(f.aware + dt * (visible ? ((1 - (1 - S.farRate) * (d / range)) / S.fill) * (sly ? S.sneakFill : 1) : -1 / S.fade), 0, 1);
-    if (f.hp < KINDS.scout.hp) f.aware = 1;
-    state.attention = f.aware;
-    trail += dt;
-    if (f.aware >= 1) {
-      Object.assign(f, { act: 'horn', u: 0, length: RULES.horn.length, struck: false });
-      lastSeen.copy(hero.position);
-      unseen = 0;
-      setMood('hunted');
-      sound.notice();
-      return 0;
-    }
-    if (f.aware > 0.4) {
-      if (state.mood === 'calm') { setMood('noticed'); sound.notice(); }
-      face(f, Math.atan2(dx, dz), dt, 5);
-      return 0;
-    }
-    if (state.mood === 'noticed') setMood('calm');
+    const dx = hero.position.x - f.x, dz = hero.position.z - f.z, d = Math.hypot(dx, dz), S = RULES.sight, sly = hero.control.sneaking, scouting = f.role === 'scout';
+    const range = (scouting ? S.range : RULES.guardSight) * (sly ? S.sneakRange : 1), off = Math.abs(wrap(Math.atan2(dx, dz) - f.yaw));
+    const visible = state.hidden <= 0 && sees(f.x, f.z, range) && (off < S.halfArc || d < S.near * (sly ? 0.6 : 1));
+    f.aware = f.aware >= 1 ? 1 : THREE.MathUtils.clamp(f.aware + dt * (visible ? ((1 - (1 - S.farRate) * (d / range)) / S.fill) * (sly ? S.sneakFill : 1) : -1 / S.fade), 0, 1);
+    f.trail += dt;
+    if (f.aware >= 1) { rouse(f); return 0; }
+    if (f.aware > 0.4) { face(f, Math.atan2(dx, dz), dt, 5); return 0; }
     if (!f.goal) {
       f.wait -= dt;
-      if (f.wait > 0) { f.yaw += Math.sin(f.wait * 2.2) * dt * 1.3; return 0; }
-      const [x, z] = trail > RULES.trail ? [hero.position.x, hero.position.z] as const : HAUNTS[Math.floor(Math.random() * HAUNTS.length)]!;
-      f.goal = new THREE.Vector3(x + Math.random() * 2 - 1, 0, z + Math.random() * 2 - 1);
-      spread(fields.scout, f.goal.x, f.goal.z);
-      f.wait = 1 + Math.random() * 1.4;
+      if (f.wait > 0) { f.yaw += Math.sin(f.wait * 2.2 + f.x) * dt * 1.1; return 0; }
+      if (f.field) { // a Scout follows the roads, and sooner or later her trail
+        const near = roads.flat().filter((p) => { const q = Math.hypot(p.x - f.x, p.z - f.z); return q > 9 && q < 24; }), p = f.trail > RULES.trail / (1 + state.petals * 0.6) ? hero.position : near[Math.floor(Math.random() * near.length)];
+        if (f.trail > RULES.trail / (1 + state.petals * 0.6)) f.trail = 0;
+        f.wait = 1 + Math.random() * 1.6;
+        if (!p) return 0;
+        f.goal = new THREE.Vector3(p.x, 0, p.z);
+        spread(f.field, p.x, p.z, 160);
+        return 0;
+      }
+      const post = f.post;
+      f.wait = 1.6 + Math.random() * 3.4;
+      if (post) for (let t = 0; t < 12; t += 1) {
+        const a = Math.random() * 6.28, q = post.r * (0.35 + Math.random() * 0.65), x = post.x + Math.cos(a) * q, z = post.z + Math.sin(a) * q, gx = x - f.x, gz = z - f.z, g = Math.hypot(gx, gz);
+        if (g > 1.5 && canStand(x, z) && clearRun(f.x, f.z, gx / g, gz / g, g)) { f.goal = new THREE.Vector3(x, 0, z); break; }
+      }
       return 0;
     }
-    if (fields.scout[cellOf(f.z) * N + cellOf(f.x)]! < 2) { f.goal = null; return 0.4; }
-    const [gx, gz] = downhill(fields.scout, f.x, f.z);
-    if (!gx && !gz) { f.goal = null; return 0; }
+    let gx = f.goal.x - f.x, gz = f.goal.z - f.z;
+    const g = Math.hypot(gx, gz);
+    if (g < 0.6 || (f.field && f.field[cellOf(f.z) * N + cellOf(f.x)]! < 2)) { f.goal = null; return 0.4; }
+    if (f.field) { [gx, gz] = downhill(f.field, f.x, f.z); if (!gx && !gz) { f.goal = null; return 0; } } else { gx /= g; gz /= g; }
     face(f, Math.atan2(gx, gz), dt, 4.5);
-    walk(f, Math.sin(f.yaw), Math.cos(f.yaw), 2.2, dt);
-    return 0.5;
+    const was = f.x + f.z * 7, speed = scouting ? 2.3 : f.kind === 'hound' ? 1.9 : 1.2;
+    walk(f, Math.sin(f.yaw), Math.cos(f.yaw), speed, dt);
+    if (!f.field && f.x + f.z * 7 === was) f.goal = null;
+    return speed * 0.24;
   }
 
   /** Would the player see someone standing there, with the camera resting on her? Nobody shoots from outside the picture. */
@@ -728,6 +856,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     const ready = seen && d < K.reach && f.rest <= 0 && f.rise >= 1 && busy[f.kind] < K.turns && !(f.kind === 'hound' && f.slow > 0) && (K.reach < 3 || (direct && (f.kind !== 'hound' || (d > 1.6 && clearRun(f.x, f.z, dx / d, dz / d, d - 0.6))))) && !(f.kind === 'priest' && state.marked > 1) && (!K.keep || inPicture(f, camera));
     if (ready) {
       busy[f.kind] += 1;
+      dull = 0;
       Object.assign(f, { act: 'attack', u: 0, length: K.swing, struck: false, line: f.yaw });
       if (f.kind === 'priest') { // drawn a little ahead of where she is running
         f.blowX = hero.position.x + hero.velocity.x * 0.3;
@@ -736,8 +865,11 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       } else if (f.kind === 'archer') sound.draw(); else if (f.kind === 'hound') sound.growl();
       return 0;
     }
-    if (direct) { dx /= d; dz /= d; } else [dx, dz] = downhill(fields.hunt, f.x, f.z);
-    if (direct && K.keep) { const k = d < 3.5 ? -1 : d < K.keep && inPicture(f, camera) ? 0 : 1; dx *= k; dz *= k; }
+    // Seeing her is not the same as being able to walk to her: go round railings and logs.
+    const straight = direct && (d < 1.2 || clearRun(f.x, f.z, dx / d, dz / d, d - 0.7));
+    if (straight || (direct && K.keep && d < K.keep)) { dx /= d; dz /= d; } else [dx, dz] = downhill(fields.hunt, f.x, f.z);
+    if (!straight && !(direct && K.keep && d < K.keep)) { /* following the way round */ }
+    else if (direct && K.keep) { const k = d < 3.5 ? -1 : d < K.keep && inPicture(f, camera) ? 0 : 1; dx *= k; dz *= k; }
     else if (direct && f.kind === 'hound' && d < RULES.hound.circle + 1.5) {
       // Prowls round her, waiting for its turn to leap.
       const out = THREE.MathUtils.clamp(d - RULES.hound.circle, -1, 1), way = i % 2 ? 1 : -1, ox = dx;
@@ -866,19 +998,20 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
     if (Math.hypot(h.x - f.blowX, h.z - f.blowZ) < K.blow + 0.22) hurtHero(K.damage, f.x, f.z);
   }
 
+  const RED = new THREE.Color(0xff3a1c);
   const m4 = new THREE.Matrix4(), at = new THREE.Vector3(), size = new THREE.Vector3(), flat = new THREE.Quaternion(), side = new THREE.Vector3();
   return {
-    state, foes, scout, input, herbs,
+    state, foes, input, herbs, finds, posts,
     pressDodge(): void { if (!state.mixing) buffer.dodge = 0.2; },
     /** Blast, escape or body: whatever she has in that slot. */
     use(slot: Exclude<Slot, 'attack'>): void {
-      if (state.mood === 'dead' || state.mixing) return;
+      if (state.mood === 'dead' || state.mood === 'home' || state.mixing) return;
       const id = state.slots[slot];
       const wasted = (id === 'heal' && state.hp >= state.maxHp) || (id === 'smoke' && state.marked > 0);
       if (state.bag[id] < 1 || wasted) runOut(slot); else buffer[slot] = 0.35;
     },
     /** True when a press should pick the herb beside her rather than act. */
-    canGather(): boolean { return state.picking !== null && quiet() && !state.mixing; },
+    canGather(): boolean { return state.picking !== null && !state.mixing && (quiet() || state.picking.kind !== 'herb'); },
     gather(): void { if (state.picking && !state.mixing && state.mood !== 'dead' && hero.control.gathering <= 0) { plucking = true; input.fire = false; } },
     toggleMix(open = !state.mixing): void {
       if (open && (!quiet() || state.offers.length)) { sound.empty(); return; }
@@ -893,18 +1026,21 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       const p = mixOf(a, b);
       return (a === b ? state.herbs[a] >= 2 : state.herbs[a] >= 1 && state.herbs[b] >= 1) && !(state.known.has(p.id) && state.bag[p.id] >= Math.round(p.max * state.mods.yield));
     },
-    brew(a: HerbKind, b: HerbKind): boolean {
-      if (!state.mixing || state.brewing || !this.canBrew(a, b)) { sound.empty(); return false; }
+    /** `quick`: no work, plain result. Only for recipes she has brewed at A or better. */
+    brew(a: HerbKind, b: HerbKind, quick = false): boolean {
+      if (!state.mixing || state.brewing || !this.canBrew(a, b) || (quick && !state.mastered.has(mixOf(a, b).id))) { sound.empty(); return false; }
       state.herbs[a] -= 1;
       state.herbs[b] -= 1;
       state.found = null;
-      state.brewing = new Brew(mixOf(a, b), [a, b]);
+      state.brewing = new Brew(mixOf(a, b), [a, b], Math.random, quick);
       heard = 0;
       input.stir = 0;
       return true;
     },
     /** One of the four beat buttons. */
     strike(key: number): void { state.brewing?.press(key); },
+    bottle(): void { state.brewing?.bottle(); },
+    push(): void { state.brewing?.push(); },
     /** Only between hunts, so what she carries into one is a decision. */
     equip(id: PotionId): void { if (quiet() && state.known.has(id)) { state.slots[POTIONS[id].slot] = id; sound.pick(); } },
     choose(i: number): void {
@@ -921,14 +1057,20 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       sound.level();
       offer();
     },
-    restart(start: THREE.Vector3): void {
+    /** `next`: carry on to the following night, with a talent for every petal brought home. Otherwise start over. */
+    restart(start: THREE.Vector3, next = false): void {
+      const boons = next ? state.petals : 0, night = next ? state.night + 1 : 1;
       foes.forEach((f) => { f.live = false; f.body.root.visible = false; });
       waiting.length = 0;
       clearArrows();
       taken.clear();
       Object.assign(state, { mood: 'calm', hp: RULES.hp, maxHp: RULES.hp, attention: 0, dodge: 0, hurt: 0, trauma: 0, freeze: 0, marked: 0, kills: 0, hunts: 0, wave: 0, xp: 0, level: 1, offers: [], owed: 0, mods: mods() });
+      Object.assign(state, { night, owed: boons });
       resetKit();
       plucking = false;
+      posts.forEach((q) => { q.awake = false; q.left = { ...q.crew }; });
+      finds.forEach((f) => { f.ready = true; });
+      foes.forEach((f) => { f.role = 'hunter'; f.post = null; });
       pools.forEach((q) => { q.left = 0; });
       wisps.forEach((w) => { w.age = 99; });
       buffer.dodge = buffer.blast = buffer.escape = buffer.body = 0;
@@ -950,9 +1092,16 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       if (state.quick > 0 && hero.velocity.length() > 2 && Math.random() < dt * 30) fx.burst(hero.position.x, hero.position.y + 0.3, hero.position.z, 0xdfeaff, 1, 1.4);
       drift(dt);
       if (state.mood === 'calm') { state.hp = Math.min(state.maxHp, state.hp + RULES.regen * dt); if (since > 1.2) offer(); }
+      if (state.mood === 'home') { fx.update(dt, hero.position); return; }
+      if (state.mood !== 'dead') state.clock += dt;
+      lookRound();
+      mind();
       const chasing = state.mood === 'hunted' || state.mood === 'searching';
       hero.control.combat = chasing || input.fire;
-      if (!scout.live && state.mood === 'calm' && !state.offers.length && !state.brewing) { scoutIn -= dt; if (scoutIn <= 0) sendScout(); }
+      const scouts = foes.filter((f) => alive(f) && f.role === 'scout');
+      if (state.mood === 'calm' && !state.offers.length && !state.brewing && scouts.length < Math.min(4, state.petals + state.night)) { scoutIn -= dt; if (scoutIn <= 0) { sendScout(); scoutIn = RULES.nextScout; } }
+      // Scouts left far behind are let go, so new ones can come from somewhere useful.
+      for (const f of scouts) if (toHer(f) > 44) { f.live = false; f.body.root.visible = false; }
 
       buffer.dodge -= dt;
       buffer.blast -= dt;
@@ -964,7 +1113,8 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       if (shotIn <= 0 && buffer.blast <= 0 && !state.mixing && !hero.throwing && !hero.dodging && state.mood !== 'dead' && hero.control.gathering <= 0) { if (state.strong > 0) punch(); else shoot(); }
       forage(dt);
 
-      let crowd = foes.filter(alive).length;
+      const hunting = (f: Foe) => alive(f) && f.role === 'hunter' && f.leaving <= 0;
+      let crowd = foes.filter(hunting).length;
       for (const w of [...waiting]) if (clock >= w.at && crowd < RULES.field) {
         const f = foes.find((o) => o.kind === w.kind && !o.live);
         if (!f) continue; // everyone is on the field; the next one waits
@@ -972,17 +1122,19 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
         crowd += 1;
         place(f, w.x + Math.random() * 0.9 - 0.45, w.z + Math.random() * 0.9 - 0.45);
       }
-      const count = foes.filter((f) => alive(f) && !f.leaving).length;
+      const count = foes.filter(hunting).length;
       if (chasing) {
         // Hunting, they track her all round. Searching, they have to be looking her way.
-        const keen = state.mood === 'hunted', spotted = (f: Foe) => alive(f) && sees(f.x, f.z, keen ? 10 : RULES.searchSight) && (keen || Math.abs(wrap(Math.atan2(hero.position.x - f.x, hero.position.z - f.z) - f.yaw)) < 1.1);
+        const keen = state.mood === 'hunted', spotted = (f: Foe) => hunting(f) && sees(f.x, f.z, keen ? 10 : RULES.searchSight) && (keen || Math.abs(wrap(Math.atan2(hero.position.x - f.x, hero.position.z - f.z) - f.yaw)) < 1.1);
         if (state.marked > 0 || (state.hidden <= 0 && foes.some(spotted))) { lastSeen.copy(hero.position); unseen = 0; if (state.mood === 'searching') setMood('hunted'); } else unseen += dt;
         fieldIn -= dt;
-        if (fieldIn <= 0) { spread(fields.hunt, lastSeen.x, lastSeen.z); fieldIn = 0.18; }
+        if (fieldIn <= 0) { spread(fields.hunt, lastSeen.x, lastSeen.z, 170); fieldIn = 0.18; }
         waveClock += dt;
-        const wave = RULES.waves[state.wave - 1] ?? RULES.flood, more = alarmed && (state.wave < RULES.waves.length || state.hunts > 0);
+        dull += dt;
+        const wave = RULES.waves[state.wave - 1] ?? RULES.flood, more = alarmed && state.wave < most();
         if (state.mood === 'hunted' && more && !waiting.length && (waveClock > wave.next + wave.over || (count <= RULES.overlap && waveClock > wave.over + 0.6))) sendWave();
         else if (!count && !waiting.length && !more) setMood('calm');
+        else if (!more && dull > 15) setMood('calm'); // nobody can get at her: they lose heart
         else if (state.mood === 'hunted' && unseen > RULES.lose) setMood('searching');
         else if (state.mood === 'searching' && since > RULES.search) {
           setMood('calm');
@@ -999,7 +1151,9 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       for (const f of foes) if (alive(f) && f.act === 'attack') busy[f.kind] += 1;
       foes.forEach((f, i) => {
         if (!f.live) return;
-        const K = KINDS[f.kind];
+        const K = KINDS[f.kind], gone = toHer(f);
+        f.body.root.visible = gone < 30;
+        if (gone > 34 && f.role === 'guard') return;
         f.slow = Math.max(0, f.slow - dt);
         f.rise = f.leaving > 0 && f.leaving < 0.6 ? f.leaving / 0.6 : Math.min(1, f.rise + dt * 2.4);
         let pace = 0;
@@ -1013,7 +1167,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
           f.act = 'move';
           pace = 0.55;
         } else if (f.act === 'move') {
-          if (f === scout && !alarmed && !chasing && state.mood !== 'dead') pace = patrol(f, dt);
+          if (f.role !== 'hunter') { if (state.mood !== 'dead') pace = patrol(f, dt); }
           else if (chasing) pace = hunt(f, i, dt, busy, camera);
           else walk(f, 0, 0, 0, dt);
         } else {
@@ -1030,11 +1184,28 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
         }
         // His shield is down from the moment he bashes until he has recovered.
         f.body.guard = !(f.act === 'attack' && f.u > K.hit);
-        f.body.pose(dt, f.act, Math.min(1, f.u), pace);
+        if (f.body.root.visible) f.body.pose(dt, f.act, Math.min(1, f.u), pace);
         f.body.root.position.set(f.x, heightAt(f.x, f.z) - (1 - f.rise) * 1.5, f.z);
         f.body.root.rotation.y = f.yaw;
       });
       flyArrows(dt);
+      // The most suspicious pair of eyes on her decides how open the great eye is.
+      let watcher: Foe | null = null;
+      for (const f of foes) if (alive(f) && f.role !== 'hunter' && f.aware > (watcher?.aware ?? 0)) watcher = f;
+      state.watcher = watcher;
+      state.attention = watcher?.aware ?? 0;
+      if (state.mood === 'calm' && state.attention > 0.4) { setMood('noticed'); sound.notice(); } else if (state.mood === 'noticed' && state.attention <= 0.4) setMood('calm');
+      // The way home.
+      const atGate = state.petals > 0 && (state.mood as Mood) !== 'dead' && Math.hypot(hero.position.x - GATE.x, hero.position.z - GATE.z) < 2.7;
+      state.leaving = THREE.MathUtils.clamp(state.leaving + (atGate ? dt / (state.petals >= 3 ? RULES.leaveLast : RULES.leave) : -dt * 1.5), 0, 1);
+      if (state.leaving >= 1) {
+        setMood('home');
+        waiting.length = 0;
+        clearArrows();
+        foes.forEach((f) => { f.live = false; f.body.root.visible = false; });
+        fx.ring(GATE.x, GATE.z, 8, 0xffe08a);
+        sound.home();
+      }
       state.hunters = count + waiting.length;
       const got = fx.update(dt, hero.position);
       if (got) sound.mote(fx.collected);
@@ -1073,25 +1244,26 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       reticle.scale.setScalar(THREE.MathUtils.lerp(reticle.scale.x, (state.slots.blast === 'thunder' ? RULES.thunder.radius : RULES.burst.radius) * state.mods.burstSize, Math.min(1, dt * 12)));
       reticle.material.opacity = state.mood === 'dead' ? 0 : big ? (chasing ? 0.6 : 0.26) : 0.09;
 
-      const watching = scout.live && scout.act === 'move' && !chasing && state.mood !== 'dead';
-      cone.visible = watching;
-      if (watching) {
-        const range = RULES.sight.range * (hero.control.sneaking ? RULES.sight.sneakRange : 1), p = coneShape.getAttribute('position') as THREE.BufferAttribute;
-        p.setXYZ(0, scout.x, heightAt(scout.x, scout.z) + 0.14, scout.z);
+      let used = 0;
+      if (state.mood !== 'dead') for (const f of foes) {
+        if (used >= cones.length || !alive(f) || f.role === 'hunter' || f.act !== 'move' || toHer(f) > 20) continue;
+        const mesh = cones[used++]!, range = (f.role === 'scout' ? RULES.sight.range : RULES.guardSight) * (hero.control.sneaking ? RULES.sight.sneakRange : 1), p = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        mesh.visible = true;
+        p.setXYZ(0, f.x, heightAt(f.x, f.z) + 0.14, f.z);
         for (let i = 0; i <= RAYS; i += 1) {
-          const a = scout.yaw - RULES.sight.halfArc + (i / RAYS) * RULES.sight.halfArc * 2, dx = Math.sin(a), dz = Math.cos(a), far = reachOf(scout.x, scout.z, dx, dz, range);
-          p.setXYZ(i + 1, scout.x + dx * far, heightAt(scout.x + dx * far, scout.z + dz * far) + 0.14, scout.z + dz * far);
+          const a = f.yaw - RULES.sight.halfArc + (i / RAYS) * RULES.sight.halfArc * 2, dx = Math.sin(a), dz = Math.cos(a), far = reachOf(f.x, f.z, dx, dz, range);
+          p.setXYZ(i + 1, f.x + dx * far, heightAt(f.x + dx * far, f.z + dz * far) + 0.14, f.z + dz * far);
         }
         p.needsUpdate = true;
-        cone.material.color.setHex(0xffd87a).lerp(new THREE.Color(0xff3a1c), scout.aware);
-        cone.material.opacity = 0.13 + scout.aware * 0.2;
+        mesh.material.color.setHex(0xffd87a).lerp(RED, f.aware);
+        mesh.material.opacity = 0.1 + f.aware * 0.22;
       }
-      const above = heightAt(scout.x, scout.z) + 2.7;
-      signs.ask.visible = watching && scout.aware > 0.12;
-      signs.ask.position.set(scout.x, above, scout.z);
-      signs.ask.material.opacity = Math.min(1, 0.35 + scout.aware);
-      signs.cry.visible = scout.live && scout.act === 'horn';
-      signs.cry.position.set(scout.x, above + Math.sin(since * 14) * 0.06, scout.z);
+      for (; used < cones.length; used += 1) cones[used]!.visible = false;
+      const w = state.watcher, horn = foes.find((f) => f.live && f.act === 'horn');
+      signs.ask.visible = w !== null && w.aware > 0.12 && state.mood !== 'dead';
+      if (w) { signs.ask.position.set(w.x, heightAt(w.x, w.z) + KINDS[w.kind].height + 1, w.z); signs.ask.material.opacity = Math.min(1, 0.35 + w.aware); }
+      signs.cry.visible = horn !== undefined;
+      if (horn) signs.cry.position.set(horn.x, heightAt(horn.x, horn.z) + 2.7 + Math.sin(clock * 14) * 0.06, horn.z);
       for (const p of [...pops]) {
         p.age += dt;
         // Pop past full size, settle, drift, fade.

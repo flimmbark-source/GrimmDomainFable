@@ -87,5 +87,10 @@ export const sound = {
     const tune = { S: [523, 659, 784, 1047, 1319, 1568], A: [523, 659, 784, 1047], B: [523, 659, 784], C: [523, 587] }[g];
     tune.forEach((f, i) => note('triangle', f, f, i * 0.08, 0.6, 0.17));
   },
+  found: () => { [523, 659, 784, 1047].forEach((f, i) => note('triangle', f, f, i * 0.08, 0.6, 0.15)); },
+  climb: (level: number) => { [523, 659, 784].forEach((f, i) => note('triangle', f * (1 + (level - 2) * 0.26), f * (1 + (level - 2) * 0.26), i * 0.06, 0.35, 0.18)); },
+  push: (round: number) => { note('sawtooth', 90 * round, 330 * round, 0, 0.5, 0.14, 1600); noise(0.5, 0.35, 400, 3000); },
+  petal: () => { [392, 587, 784, 1175, 1568].forEach((f, i) => note('sine', f, f, i * 0.1, 1.4, 0.16)); },
+  home: () => { [262, 330, 392, 523, 659, 784].forEach((f, i) => { note('triangle', f, f, i * 0.13, 1.5, 0.16); note('sine', f / 2, f / 2, i * 0.13, 1.5, 0.12); }); },
   safe: () => { note('triangle', 294, 294, 0, 0.7, 0.14); note('triangle', 440, 440, 0.22, 1.1, 0.14); },
 };

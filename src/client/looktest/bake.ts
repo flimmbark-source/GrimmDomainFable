@@ -25,14 +25,15 @@ const join = (parts: THREE.BufferGeometry[]) => {
   return mergeVertices(g, 1e-3);
 };
 
-/** Merge every plain, unmoving mesh in the scene. Call once, after building it. */
+/** Merge every plain, unmoving mesh, one neighbourhood at a time. Call once, after building the scene. */
 export function bakeScenery(scene: THREE.Scene): void {
   scene.updateMatrixWorld(true);
   const groups = new Map<string, { material: THREE.Material; cast: boolean; receive: boolean; parts: THREE.BufferGeometry[]; meshes: THREE.Mesh[] }>();
   scene.traverse((o) => {
     if (!(o instanceof THREE.Mesh) || o instanceof THREE.InstancedMesh || Array.isArray(o.material) || o.material instanceof THREE.ShaderMaterial) return;
     if (o.geometry.getAttribute('mixer') || o.userData.live) return;
-    const key = `${o.material.uuid}|${o.castShadow}|${o.receiveShadow}`;
+    const c = o.geometry.boundingSphere ?? (o.geometry.computeBoundingSphere(), o.geometry.boundingSphere!), at = c.center.clone().applyMatrix4(o.matrixWorld);
+    const key = `${o.material.uuid}|${o.castShadow}|${o.receiveShadow}|${Math.round(at.x / 36)}|${Math.round(at.z / 36)}`;
     let group = groups.get(key);
     if (!group) groups.set(key, (group = { material: o.material, cast: o.castShadow, receive: o.receiveShadow, parts: [], meshes: [] }));
     group.parts.push(normalise(o.geometry, null).applyMatrix4(o.matrixWorld));

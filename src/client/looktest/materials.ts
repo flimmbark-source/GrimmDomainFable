@@ -135,18 +135,40 @@ export function mist(time: { value: number }, w: number, h: number, colour: numb
   return new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
 }
 
-/** Blend the forest floor once, from above, into a single picture the game can reuse every frame. */
-export function bakeGround(renderer: THREE.WebGLRenderer, mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>, blend: THREE.Material, metres: number): void {
-  const side = Math.min(4096, renderer.capabilities.maxTextureSize);
-  const target = new THREE.WebGLRenderTarget(side, side, { colorSpace: THREE.SRGBColorSpace, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4, depthBuffer: false });
-  const above = new THREE.OrthographicCamera(-metres / 2, metres / 2, metres / 2, -metres / 2, 1, 60);
-  above.position.y = 30;
-  above.lookAt(0, 0, 0);
-  const stage = new THREE.Scene();
-  stage.add(new THREE.Mesh(mesh.geometry, blend));
-  renderer.setRenderTarget(target);
-  renderer.render(stage, above);
-  renderer.setRenderTarget(null);
-  mesh.material.map = target.texture;
-  mesh.material.needsUpdate = true;
+export interface GroundTile { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>; x: number; z: number }
+/**
+ * The forest floor is blended once, from above, into pictures the game reuses
+ * every frame. Every tile gets a small one; the few tiles near the camera
+ * borrow a sharp one.
+ */
+export function createGroundTiles(renderer: THREE.WebGLRenderer, tiles: GroundTile[], metres: number, blend: THREE.Material) {
+  const picture = (side: number) => new THREE.WebGLRenderTarget(side, side, { colorSpace: THREE.SRGBColorSpace, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4, depthBuffer: false });
+  const above = new THREE.OrthographicCamera(-metres / 2, metres / 2, metres / 2, -metres / 2, 1, 60), stage = new THREE.Scene(), sheet = new THREE.Mesh(new THREE.BufferGeometry(), blend);
+  sheet.frustumCulled = false;
+  stage.add(sheet);
+  const paintTile = (t: GroundTile, target: THREE.WebGLRenderTarget) => {
+    above.position.set(t.x, 30, t.z);
+    above.lookAt(t.x, 0, t.z);
+    sheet.geometry = t.mesh.geometry;
+    renderer.setRenderTarget(target);
+    renderer.render(stage, above);
+    renderer.setRenderTarget(null);
+  };
+  const rough = tiles.map(() => picture(512)), sharp = Array.from({ length: 6 }, () => ({ target: picture(Math.min(2048, renderer.capabilities.maxTextureSize)), tile: -1 }));
+  tiles.forEach((t, i) => { paintTile(t, rough[i]!); t.mesh.material.map = rough[i]!.texture; t.mesh.material.needsUpdate = true; });
+  const gap = (t: GroundTile, x: number, z: number) => Math.hypot(Math.max(0, Math.abs(t.x - x) - metres / 2), Math.max(0, Math.abs(t.z - z) - metres / 2));
+  /** Sharpen at most one tile a frame: the nearest that needs it. */
+  return (x: number, z: number, all = false): void => {
+    const wanted = tiles.map((t, i) => ({ i, d: gap(t, x, z) })).filter((o) => o.d < 24).sort((a, b) => a.d - b.d).slice(0, sharp.length);
+    for (const { i } of wanted) {
+      if (sharp.some((s) => s.tile === i)) continue;
+      const free = sharp.find((s) => !wanted.some((w) => w.i === s.tile));
+      if (!free) return;
+      if (free.tile >= 0) tiles[free.tile]!.mesh.material.map = rough[free.tile]!.texture;
+      free.tile = i;
+      paintTile(tiles[i]!, free.target);
+      tiles[i]!.mesh.material.map = free.target.texture;
+      if (!all) return;
+    }
+  };
 }

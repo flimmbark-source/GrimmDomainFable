@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { createAlchemist } from './alchemist.ts';
+import { HALF } from './world.ts';
 
 export interface Blocker { x: number; z: number; r: number; /** Too low to hide behind. */ low?: boolean }
 export interface Toss { at: () => THREE.Vector3; land: (p: THREE.Vector3) => void; /** Animation speed. */ rate: number; /** Metres per second. */ speed: number; arc: number; size: number; colour: THREE.Color; /** Checked along the flight; return a point to burst there. */ touch?: (from: THREE.Vector3, to: THREE.Vector3) => THREE.Vector3 | null; /** A second vial, thrown together with the first. */ also?: () => THREE.Vector3; /** Bare hands: lands at the moment of the swing, with nothing thrown. */ melee?: boolean; /** May cut short the follow-through of the last throw. */ cutIn?: boolean }
@@ -12,7 +13,7 @@ interface Vial { mesh: THREE.Mesh; toss: Toss; from: THREE.Vector3; to: THREE.Ve
 
 /** Movement numbers, in metres and seconds. */
 export const MOVE = { speed: 5.6, sneak: 0.5, backwards: 0.85, start: 20, stop: 26, dodgeSpeed: 15, dodgeTime: 0.24, safeTime: 0.32 };
-const BODY = 0.42, HALF = 20, CELL = 0.35;
+const BODY = 0.42, CELL = 0.35;
 const N = Math.ceil((HALF * 2) / CELL);
 
 export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: number) => number, blockers: Blocker[], start: THREE.Vector3, soft: THREE.Texture) {
@@ -27,9 +28,20 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
   // Walkable grid for everyone who has to find a way round things.
   const mid = (i: number) => (i + 0.5) * CELL - HALF;
   const cellOf = (v: number) => THREE.MathUtils.clamp(Math.floor((v + HALF) / CELL), 0, N - 1);
-  const free = (x: number, z: number) => blockers.every((b) => Math.hypot(b.x - x, b.z - z) >= b.r + 0.45);
-  const open = new Uint8Array(N * N);
-  for (let i = 0; i < N * N; i += 1) open[i] = free(mid(i % N), mid(Math.floor(i / N))) ? 1 : 0;
+  const open = new Uint8Array(N * N).fill(1);
+  for (const b of blockers) {
+    const r = b.r + 0.45;
+    for (let j = cellOf(b.z - r); j <= cellOf(b.z + r); j += 1) for (let i = cellOf(b.x - r); i <= cellOf(b.x + r); i += 1) if (Math.hypot(b.x - mid(i), b.z - mid(j)) < r) open[j * N + i] = 0;
+  }
+  // Only what stands near her matters from moment to moment.
+  let near: Blocker[] = [];
+  const nearAt = new THREE.Vector2(1e9, 0);
+  function look(): void {
+    if (Math.hypot(p.x - nearAt.x, p.z - nearAt.y) < 4) return;
+    nearAt.set(p.x, p.z);
+    near = blockers.filter((b) => Math.hypot(b.x - p.x, b.z - p.z) < 34);
+  }
+  look();
 
   const vel = new THREE.Vector2(), steer = new THREE.Vector2(), aim = new THREE.Vector3(p.x, 0, p.z + 4), push = new THREE.Vector2();
   const control = { sneaking: false, /** Face the cursor even while running. */ combat: false, down: false, speed: 1, gathering: 0, /** Swollen with strength, 0..1. */ mighty: 0 };
@@ -41,7 +53,8 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
 
   /** Slide round posts and trunks instead of catching on them. */
   function settle(): void {
-    for (let pass = 0; pass < 3; pass += 1) for (const b of blockers) {
+    look();
+    for (let pass = 0; pass < 3; pass += 1) for (const b of near) {
       const dx = p.x - b.x, dz = p.z - b.z, need = b.r * 0.94 + BODY - 0.04, d = Math.hypot(dx, dz);
       if (d >= need) continue;
       p.x = b.x + (dx / (d || 1)) * need;
@@ -55,7 +68,9 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
   const yawTo = (t: THREE.Vector3) => Math.atan2(t.x - p.x, t.z - p.z);
 
   return {
-    position: p, velocity: vel, steer, aim, push, control, open, N, mid, cellOf, heightAt, blockers, free,
+    position: p, velocity: vel, steer, aim, push, control, open, N, mid, cellOf, heightAt,
+    /** Everything solid within 30 m or so. */
+    get near() { return near; },
     get facing() { return facing; },
     set facing(v: number) { facing = v; },
     get safe() { return dash.safe > 0; },
@@ -77,6 +92,7 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
     squash(): void { pop = 1; },
     reset(to: THREE.Vector3): void {
       p.set(to.x, heightAt(to.x, to.z), to.z);
+      look();
       vel.set(0, 0);
       push.set(0, 0);
       toss = null;

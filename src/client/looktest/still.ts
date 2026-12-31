@@ -3,7 +3,7 @@
  * coil and the bottle it fills. What goes into the glass decides how it burns,
  * smokes, foams and glows.
  */
-import { BREW, GRADES, usesFor, type Brew, type Hit } from './brew.ts';
+import { BREW, LADDER, timesOf, usesFor, type Brew, type Hit } from './brew.ts';
 import { BOTTLE, HERBS, POTIONS, type HerbKind, type Potion } from './potions.ts';
 
 type RGB = [number, number, number];
@@ -20,7 +20,7 @@ const F = { x: 160, y: 168, r: 47, neck: 13, lip: 92 }, SET = { x: 268, y: 222 }
 const LIP = F.lip, TABLE = 266;
 
 interface Puff { kind: 'bubble' | 'smoke' | 'spark' | 'drop' | 'foam' | 'mote'; x: number; y: number; vx: number; vy: number; age: number; life: number; size: number; c: RGB }
-export interface Look { keys: string[]; stir: string; reduced: boolean }
+export interface Look { keys: string[]; stir: string; bottle: string; push: string; reduced: boolean }
 
 const art = new Map<HerbKind, HTMLImageElement>();
 for (const h of Object.keys(HERBS) as HerbKind[]) {
@@ -58,20 +58,20 @@ export function createStill(canvas: HTMLCanvasElement) {
 
   function step(dt: number, brew: Brew | null, omega: number, look: Look): void {
     t += dt;
-    const stirring = brew?.phase === 'stir', beating = brew?.phase === 'beat', done = brew?.phase === 'done';
-    const inside: HerbKind[] = !brew ? [] : brew.phase === 'add' ? brew.herbs.slice(0, brew.part) : brew.phase === 'stir' ? brew.herbs.slice(0, brew.part + 1) : [...brew.herbs];
+    const stirring = brew?.phase === 'stir', beating = brew?.phase === 'beat' || brew?.phase === 'choose', done = brew?.phase === 'done';
+    const inside: HerbKind[] = !brew ? [] : brew.phase === 'add' ? brew.herbs.slice(0, brew.part) : [...brew.herbs];
     const final = brew ? rgb(brew.potion.hex) : WATER, first = inside.length ? rgb(HERBS[inside[0]!].hex) : WATER;
-    let want: RGB = !inside.length ? WATER : inside.length === 1 ? mix(WATER, first, 0.92) : mix(mix(first, rgb(HERBS[inside[1]!].hex), 0.5), final, beating || done ? 1 : 0.35);
+    let want: RGB = !inside.length ? WATER : inside.length === 1 ? mix(WATER, first, 0.92) : mix(mix(first, rgb(HERBS[inside[1]!].hex), 0.5), final, beating || done ? 1 : brew!.fill * 0.8);
     if (done && brew.grade === 'D') want = [74, 66, 48];
     colour = mix(colour, want, 1 - Math.exp(-3.4 * dt));
-    const strength = brew ? (stirring ? 0.35 + brew.needle * 0.8 : beating ? 0.8 : done ? 0.3 : 0.4) : 0.16;
+    const strength = brew ? (stirring ? 0.35 + brew.needle * 0.8 : beating ? 0.6 + brew.round * 0.3 : done ? 0.3 : 0.4) : 0.16;
     heat += (strength + flare * 0.7 - heat) * Math.min(1, dt * 5);
     flare = Math.max(0, flare - dt * 2.2);
     jolt = Math.max(0, jolt - dt * 4);
     glow = Math.max(0, glow - dt * 0.7);
     swirl += (clamp(omega / BREW.fast, -1.2, 1.2) - swirl) * Math.min(1, dt * 7);
     angle += omega * dt;
-    filled += ((beating || done ? clamp(brew!.beats.filter((b) => b.hit).length / Math.max(1, brew!.beats.length)) : brew ? 0 : filled) - filled) * Math.min(1, dt * 3);
+    filled += ((done ? 0.3 + brew.level * 0.175 : beating ? brew!.level * 0.2 : brew ? 0 : filled) - filled) * Math.min(1, dt * 3);
     if (splash && (splash.t += dt) > 0.7) splash = null;
 
     // Liquid surface.
@@ -93,14 +93,23 @@ export function createStill(canvas: HTMLCanvasElement) {
     if (often(has('moss') * 18 * (0.4 + heat))) emit('foam', F.x + R(-26, 26), top + R(-4, 3), R(-5, 5), -R(0, 4), 1.3, R(3, 7), mix(colour, [240, 255, 248], 0.75));
     if (stirring && brew.needle > brew.zone + brew.half * 1.3 && often(30)) emit('smoke', F.x + R(-8, 8), LIP, R(-24, 24), -R(30, 60), 1.4, R(9, 15), [44, 38, 40]); // boiling over
     if (stirring && Math.abs(swirl) > 0.2 && often(20)) poke(Math.random(), R(-20, 20) * Math.abs(swirl));
+    if (brew?.phase === 'choose') { // straining at the glass, waiting for a decision
+      jolt = Math.max(jolt, 0.16 + brew.round * 0.16 + (brew.t / BREW.choose) * 0.25);
+      if (often(26 + brew.round * 20)) emit('spark', F.x + R(-6, 6), LIP + 2, R(-40, 40), -R(80, 190), 0.6, R(1.2, 2.6), mix(final, [255, 230, 160], 0.5));
+      if (often(12)) poke(Math.random(), R(-50, 50));
+    }
     if ((beating || (done && brew.t < 0.8)) && often(12)) emit('drop', SET.x, SET.y - 34, 0, 20, 0.35, 2.6, colour);
 
     if (brew !== last) { last = brew; seen = 0; }
     const news = brew?.events.slice(seen) ?? [];
     seen += news.length;
     for (const e of news) {
-      if (e === 'plop') { for (let i = 0; i < 9; i += 1) emit('drop', F.x + R(-8, 8), top, R(-50, 50), -R(60, 150), 0.7, R(1.6, 3.4), rgb(HERBS[brew!.herbs[Math.min(1, brew!.part)]!].hex)); poke(0.5, 150); flare = brew!.herb === 'ember' ? 1 : 0.3; jolt = 0.5; }
+      if (e === 'plop') { for (let i = 0; i < 9; i += 1) emit('drop', F.x + R(-8, 8), top, R(-50, 50), -R(60, 150), 0.7, R(1.6, 3.4), rgb(HERBS[brew!.herbs[brew!.part]!].hex)); poke(0.5, 150); flare = brew!.herb === 'ember' ? 1 : 0.3; jolt = 0.5; }
       if (e === 'flare') { flare = 1; jolt = 0.6; for (let i = 0; i < 12; i += 1) emit('spark', F.x + R(-7, 7), LIP + 2, R(-80, 80), -R(110, 230), 0.8, R(1.4, 3), [255, R(120, 220), 50]); }
+      if (e === 'catch' || e === 'push') { flare = 1.4; jolt = 0.8; glow = 1; poke(0.5, 160); for (let i = 0; i < 26; i += 1) { const a = R(3.3, 6.1), v = R(90, 260); emit('spark', F.x, LIP, Math.cos(a) * v, Math.sin(a) * v, 0.8, R(1.4, 3.2), mix(final, [255, 230, 150], 0.5)); } }
+      if (e === 'climb') { glow = 1.4; for (let i = 0; i < 22; i += 1) { const a = R(0, 6.28); emit('mote', F.x + Math.cos(a) * F.r, F.y + Math.sin(a) * F.r, Math.cos(a) * 50, Math.sin(a) * 50 - 20, 0.9, R(2, 4), mix(final, [255, 255, 255], 0.5)); } }
+      if (e === 'saved') { splash = { hit: 'good', t: 0, x: 1 }; glow = 0.7; jolt = 0.6; }
+      if (e === 'boil') { jolt = 2; flare = 1.5; for (let i = 0; i < 46; i += 1) emit(i % 3 ? 'drop' : 'smoke', F.x + R(-9, 9), LIP + R(0, 8), R(-130, 130), -R(60, 230), R(0.9, 2), i % 3 ? R(2, 5) : R(12, 24), i % 3 ? colour : [44, 38, 40]); }
       if (e === 'turn') { jolt = 0.7; for (let i = 0; i < 12; i += 1) emit('smoke', F.x + R(-8, 8), LIP, R(-45, 45), -R(10, 45), 1.8, R(10, 17), [98, 108, 160]); }
       if (e === 'perfect' || e === 'good' || e === 'miss') {
         splash = { hit: e, t: 0, x: 0 };
@@ -331,6 +340,9 @@ export function createStill(canvas: HTMLCanvasElement) {
     pen.fill();
     line(2.5, OUT);
     pen.restore();
+    // How near it is to catching.
+    pen.beginPath(); pen.arc(F.x, F.y, r + 14, from, from + span); line(8, OUT); line(4.5, '#3a2a1e');
+    pen.beginPath(); pen.arc(F.x, F.y, r + 14, from, from + span * Math.max(0.001, brew.fill)); line(4.5, brew.steady ? '#ffe08a' : '#ff9a4a');
     // Which way to turn.
     const pulse = 0.65 + 0.35 * Math.sin(t * 9), d = brew.dir, b0 = t * 4 * d;
     pen.lineCap = 'round';
@@ -350,15 +362,15 @@ export function createStill(canvas: HTMLCanvasElement) {
     const next = brew.next;
     [...brew.beats].reverse().forEach((b) => {
       const until = b.at - brew.t;
-      if (b.hit || until > 0.95 || until < -BREW.good) return;
-      const near = b === next, r = rim + Math.max(-3, until) * 105;
+      if (b.hit || until > 0.8 || until < -brew.room) return;
+      const near = b === next, r = rim + Math.max(-3, until) * 125;
       if (r < 6) return;
       pen.beginPath(); pen.arc(F.x, F.y, r, 0, 7);
       pen.globalAlpha = near ? 1 : 0.45;
       line(near ? 8 : 5, OUT); line(near ? 5 : 3, KEY[b.key]!);
       pen.globalAlpha = 1;
     });
-    if (next && next.at - brew.t < 0.95) {
+    if (next && next.at - brew.t < 0.8) {
       const beat = clamp(1 - Math.abs(next.at - brew.t) / 0.12);
       pen.beginPath(); pen.arc(F.x, F.y, 23 + beat * 5, 0, 7);
       pen.fillStyle = '#1b120c'; pen.fill(); line(5, OUT); line(3.4, KEY[next.key]!);
@@ -367,11 +379,35 @@ export function createStill(canvas: HTMLCanvasElement) {
     // Tally of beats so far.
     brew.beats.forEach((b, i) => {
       const x = F.x + (i - (brew.beats.length - 1) / 2) * 17;
-      pen.beginPath(); pen.arc(x, 24, 6, 0, 7);
+      pen.beginPath(); pen.arc(x, 22, 6, 0, 7);
       pen.fillStyle = b.hit === 'perfect' ? '#ffe08a' : b.hit === 'good' ? '#7fd88a' : b.hit === 'miss' ? '#7a2a22' : '#2a1e15';
       pen.fill(); line(2.5, OUT);
     });
   }
+  /** The grades, and where this brew stands. */
+  function ladder(brew: Brew): void {
+    const x = 292;
+    LADDER.slice(1).forEach((l, i) => {
+      const y = 132 - i * 34, on = brew.level === i + 1, past = brew.level > i + 1, tone = TONE[l.grade];
+      pen.beginPath(); pen.arc(x, y, on ? 17 : 12, 0, 7);
+      pen.fillStyle = on ? '#2a1c12' : '#17100b'; pen.fill(); line(5, OUT); line(on ? 3.4 : 2, on || past ? tone : '#5b4a30');
+      text(l.grade, x, y + 1, on ? 21 : 14, on || past ? tone : '#8d7a5c');
+    });
+  }
+  function choice(brew: Brew, look: Look): void {
+    const left = 1 - brew.t / BREW.choose, next = LADDER[brew.level + 1]!, pulse = 1 + Math.sin(t * 10) * 0.03;
+    pen.beginPath(); pen.arc(F.x, F.y, F.r + 12, -1.57, -1.57 + 6.283 * left); line(10, OUT); line(6, left < 0.35 ? '#ff6a4a' : '#ffe08a');
+    text(brew.now, F.x, F.y + 2, 62, TONE[brew.now]);
+    for (const [x, key, name, worth, c] of [[72, look.bottle, 'Bottle', `×${timesOf(brew.now)}`, '#8ff5d8'], [248, look.push, 'Push', `×${next.times}`, '#ff9a4a']] as const) {
+      const w = 92 * pulse, h = 74 * pulse, y = 257, gamble = name === 'Push';
+      pen.beginPath(); pen.roundRect(x - w / 2, y - h / 2, w, h, 9); pen.fillStyle = 'rgba(23,15,10,.94)'; pen.fill(); line(5, OUT); line(3, c);
+      text(name, x, y - (gamble ? 22 : 13), 19, '#fff1cf');
+      if (gamble) text('miss: ×1', x, y + 24, 13, '#ffa08c');
+      text(worth, x + (key.length > 2 ? 23 : 15), y + (gamble ? 2 : 13), 18, c);
+      text(key, x - 21, y + (gamble ? 2 : 13), key.length > 2 ? 13 : 19, '#ffe08a');
+    }
+  }
+  const TONE = { S: '#ffe08a', A: '#8ff5d8', B: '#9df08a', C: '#e8d3a2', D: '#b0675a' } as const;
   function falling(brew: Brew): void {
     const u = clamp(brew.t / BREW.add), h = brew.herbs[brew.part]!, x = 46 + (F.x - 46) * ease(u), y = 150 - Math.sin(Math.min(1, u * 1.05) * Math.PI) * 105 - ease(u) * 50 + Math.max(0, u - 0.72) * 170;
     pen.save();
@@ -422,12 +458,15 @@ export function createStill(canvas: HTMLCanvasElement) {
       if (heat > 0.75 && brew?.herbs.includes('ember') && (flare > 0.1)) fire(F.x, LIP + 4, flare * 0.9, [255, 120, 30]);
       if (brew?.phase === 'stir') dial(brew, look);
       if (brew?.phase === 'beat') rings(brew, look);
-      if (splash && brew?.phase === 'beat') text(splash.hit === 'perfect' ? 'Perfect' : splash.hit === 'good' ? 'Good' : 'Miss', F.x, 62 - splash.t * 14, splash.hit === 'perfect' ? 25 : 20, splash.hit === 'perfect' ? '#ffe08a' : splash.hit === 'good' ? '#9df08a' : '#ff6a4a', clamp(2.4 - splash.t * 3.4));
+      if (brew && !brew.quick && (brew.phase === 'beat' || brew.phase === 'choose')) ladder(brew);
+      if (brew?.phase === 'choose') choice(brew, look);
+      if (splash && brew?.phase === 'beat') text(splash.x ? 'Saved!' : splash.hit === 'perfect' ? 'Perfect' : splash.hit === 'good' ? 'Good' : 'Miss', F.x, 62 - splash.t * 14, splash.hit === 'perfect' ? 25 : 20, splash.hit === 'perfect' ? '#ffe08a' : splash.hit === 'good' ? '#9df08a' : '#ff6a4a', clamp(2.4 - splash.t * 3.4));
       if (brew?.phase === 'done' && brew.grade) {
-        const u = clamp(brew.t / 0.2), pop = 1 + 1.6 * (1 - u) ** 2, tone = { S: '#ffe08a', A: '#8ff5d8', B: '#9df08a', C: '#e8d3a2', D: '#b0675a' }[brew.grade];
+        const u = clamp(brew.t / 0.2), pop = 1 + 1.6 * (1 - u) ** 2, tone = TONE[brew.grade];
+        if (brew.boiled) text('Boiled over', F.x, 62, 22, '#ff8a6a');
         if (brew.grade === 'S') haze(F.x, F.y - 26, 130, [255, 210, 110], 0.5 + Math.sin(t * 8) * 0.12, true);
         text(brew.grade, F.x, F.y - 26, 104 * pop, tone, u);
-        if (brew.t > 0.35) { text(`×${GRADES.find((g) => g.grade === brew.grade)!.times}`, F.x, F.y + 42, 30, '#fff1cf'); text(`+${usesFor(brew.potion, brew.grade, more)}`, SET.x, SET.y - 34, 27, '#8ff5d8'); }
+        if (brew.t > 0.2) { text(`×${timesOf(brew.grade)}`, F.x, F.y + 42, 30, '#fff1cf'); text(`+${usesFor(brew.potion, brew.grade, more * brew.bonus)}`, SET.x, SET.y - 34, 27, '#8ff5d8'); }
       }
     },
   };

@@ -71,7 +71,7 @@
       .mixGrid i { position: absolute; right: 5px; bottom: 2px; font: bold 17px/1.1 Georgia, serif; color: #fff; text-shadow: 0 1px 2px #000, 0 0 4px #000; }
       .tile > svg { height: 44px !important; } .tile > span { position: absolute; left: 3px; top: 3px; display: grid; width: 17px; gap: 1px; } .tile > span svg { height: 17px !important; }
       .head { text-align: center; font-size: 13px; color: #cdb58a; } .head b { display: block; color: #ffe9b0; font-size: 13px; }
-      .info { height: 40px; display: grid; align-content: start; gap: 2px; text-align: center; } .info strong { font-size: 18px; color: #ffe08a; } .info b { color: #8ff5d8; } .info.fresh strong { color: #8ff5d8; }
+      .info { height: 58px; display: grid; align-content: start; gap: 2px; text-align: center; } .info strong { font-size: 18px; color: #ffe08a; } .info b { color: #8ff5d8; } .info.fresh strong { color: #8ff5d8; }
       @media (max-height: 560px) { #mix { transform: translateY(-50%) scale(0.8); transform-origin: 0 50%; } }
       /* Foraging prompt: a key that fills as you hold it */
       #pick { position: fixed; left: -22px; top: -22px; width: 44px; height: 44px; display: none; place-items: center; pointer-events: none; border-radius: 50%;
@@ -90,14 +90,26 @@
       #gate strong { font: bold clamp(38px, 7vw, 64px)/1 Georgia, serif; color: #ffe08a; text-shadow: 0 3px 14px #000; margin-bottom: 8px; }
       #gate button { min-width: 230px; padding: 14px 26px; border: 3px solid #8c6f42; border-radius: 10px; background: linear-gradient(#46362a, #1f1610); color: #ffe9b0; font: bold 24px/1 Georgia, serif; box-shadow: 0 0 0 2px #15100b, 0 8px 24px rgba(0, 0, 0, 0.6); cursor: pointer; }
       #gate button:hover, #gate button:focus-visible { border-color: #ffe08a; outline: 0; } #gate #playFull { border-color: #8ff5d8; background: linear-gradient(#2f6a5e, #17372f); }
-      #gate #playWindow { font-size: 16px; padding: 10px; } #playFull b { color: #8ff06a; margin-left: 10px; } #playFull b:empty { display: none; } #gateKeys { margin-top: 10px; text-shadow: 0 1px 3px #000; }
+      #gate #playWindow { font-size: 16px; padding: 10px; } #playFull b { color: #8ff06a; margin-left: 10px; } #playFull b:empty { display: none; } #goal { margin: 6px 0 0; font-size: 19px; color: #dff2ff; } #gateKeys { margin-top: 10px; text-shadow: 0 1px 3px #000; }
       [data-device='pad'] #cards button > b { display: none; }
       #cards img { width: 64px; height: 64px; object-fit: contain; } #cards strong { font-size: 19px; color: #ffe08a; }
       #cards b { position: absolute; left: 9px; top: 6px; font-size: 17px; color: #ffe9b0; }
       @media (max-width: 600px) { #cards { gap: 6px; } #cards button { width: 30vw; padding: 26px 4px 10px; font-size: 13px; } #cards strong { font-size: 15px; } }
       .slot b { position: absolute; left: 3px; top: 1px; z-index: 1; color: #ffe9b0; font: bold 12px/1.2 Georgia, serif; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
       [data-mixing='1'] #keys { opacity: 0; }
-      #keys { position: fixed; left: 12px; bottom: 12px; pointer-events: none; color: #a9b8b4; max-width: calc(50vw - 240px);
+      #chart { position: fixed; inset: auto auto 12px 12px; width: 168px; height: 168px; border: 3px solid #6a5334; border-radius: 9px; box-shadow: 0 0 0 2px #15100b, 0 6px 18px rgba(0, 0, 0, 0.6); pointer-events: none; } [data-mixing='1'] #chart { display: none; }
+      @media (max-width: 1040px) { #chart { width: 116px; height: 116px; bottom: 108px; } }
+      #trip { position: fixed; left: 14px; top: 12px; pointer-events: none; font: bold 17px/1.2 Georgia, serif; color: #cfe2f0; text-shadow: 0 1px 4px #000; } [data-mixing='1'] #trip { display: none; }
+      #petals { display: flex; gap: 5px; } #petals svg { width: 40px; height: 40px; filter: grayscale(1) brightness(0.35); opacity: 0.75; } #petals svg.on { filter: drop-shadow(0 0 7px #9fd4ff); opacity: 1; }
+      .pin { position: fixed; left: -19px; top: -24px; width: 38px; pointer-events: none; display: none; text-align: center; } .pin svg { width: 34px; height: 34px; filter: drop-shadow(0 1px 3px #000); } .pin b { display: block; margin-top: -3px; white-space: nowrap; font: bold 13px/1 Georgia, serif; color: #e6f2ff; text-shadow: 0 1px 3px #000, 0 0 4px #000; }
+      #gateBar { position: fixed; left: -34px; top: -34px; width: 68px; height: 68px; border-radius: 50%; display: none; pointer-events: none; background: conic-gradient(#ffe08a calc(var(--done, 0) * 360deg), rgba(20, 12, 8, 0.75) 0); -webkit-mask: radial-gradient(circle, transparent 24px, #000 25px); mask: radial-gradient(circle, transparent 24px, #000 25px); }
+      #pick.big { width: 58px; height: 58px; left: -29px; top: -29px; }
+      .slot.fine { border-color: #ffe08a; } .slot.fine::after, .tile.fine::after { content: '★'; position: absolute; left: 3px; bottom: 1px; font-size: 13px; line-height: 1; color: #ffe08a; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+      .tile.mastered::before { content: ''; position: absolute; inset: 3px 3px auto auto; width: 7px; height: 7px; border-radius: 50%; background: #8ff5d8; box-shadow: 0 0 5px #8ff5d8; }
+      .mixGo { display: flex; gap: 8px; } .mixGo .brew { flex: 1; } #mix.brewing .mixGo { display: none; } .info em { font-style: normal; font-size: 13px; color: #ffe08a; }
+      #haul { display: flex; gap: 14px; } #haul i svg { width: 74px; height: 74px; filter: grayscale(1) brightness(0.3); } #haul i.on svg { filter: drop-shadow(0 0 14px #9fd4ff); } #haul i.lost svg { filter: grayscale(1) brightness(0.6) sepia(1) hue-rotate(-50deg) saturate(3); }
+      [data-mood='home'] #over { display: grid; background: radial-gradient(ellipse, rgba(20, 30, 46, 0.72), rgba(4, 8, 16, 0.94)); } [data-mood='home'] #over strong { color: #ffe08a; } #tally { font: 17px/1 Georgia, serif; color: #cdb58a; }
+      #keys { display: none; position: fixed; left: 12px; bottom: 12px; pointer-events: none; color: #a9b8b4; max-width: calc(50vw - 240px);
         font: 13px/1.45 Georgia, 'Times New Roman', serif; text-shadow: 0 1px 3px #000; }
       @media (max-width: 1000px) { #keys { display: none; } }
       #over { position: fixed; inset: 0; display: none; place-items: center; align-content: center; gap: 14px; border: 0; background: rgba(12, 2, 2, 0.55); color: #ffd9c8; cursor: pointer; }
@@ -110,9 +122,13 @@
     <canvas id="view" tabindex="-1" aria-label="A moonlit forest clearing with a campfire and ruins"></canvas>
     <div id="vignette"></div>
     <div id="hurt"></div>
-    <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div><div id="flee">Escape!</div></div>
+    <div id="eye" role="img" aria-label="How closely you are being watched"><svg viewBox="0 0 100 56"><path id="lids" d="M4 28 Q50 -16 96 28 Q50 72 4 28Z"/><circle id="pupil" cx="50" cy="28" r="12"/></svg><div id="foes"></div><div id="flee">Get home!</div></div>
     <div id="edge"><svg viewBox="-20 -20 40 40" width="46" height="46"><path d="M16 0 L-10 -13 L-4 0 L-10 13Z" fill="currentColor" stroke="#140808" stroke-width="3" stroke-linejoin="round"/></svg></div>
     <div id="pick"><b>E</b></div>
+    <div id="pins"></div>
+    <div id="gateBar"></div>
+    <div id="trip"><div id="petals"></div><div id="night"></div></div>
+    <canvas id="chart" aria-label="Map"></canvas>
     <div id="cards"></div>
     <div id="mix" role="dialog" aria-label="Mix herbs"></div>
     <div id="bar">
@@ -128,8 +144,8 @@
     <div id="keys"></div>
     <div id="fps"></div>
     <div id="cross"><svg viewBox="-16 -16 32 32" width="32" height="32"><g fill="none" stroke-linecap="round"><path d="M0 -13V-6M0 13V6M-13 0H-6M13 0H6" stroke="#120c08" stroke-width="6"/><path d="M0 -13V-6M0 13V6M-13 0H-6M13 0H6" stroke="#ffe9b0" stroke-width="2.6"/></g><circle r="2" fill="#ffe9b0" stroke="#120c08"/></svg></div>
-    <div id="gate"><strong>Dark Wood</strong><button id="playFull">Play<b></b></button><button id="playWindow">Play in window</button><div id="gateKeys"></div></div>
-    <button id="over"><strong>Slain</strong><span>R: rise again</span></button>
+    <div id="gate"><strong>Dark Wood</strong><button id="playFull">Play<b></b></button><button id="playWindow">Play in window</button><p id="goal">Find the Moonpetals. Bring them to the gate.</p><div id="gateKeys"></div></div>
+    <button id="over"><strong>Slain</strong><div id="haul"></div><div id="tally"></div><span>R: rise again</span></button>
     <script type="module" src="./looktest/main.ts"></script>
   </body>
 </html>
