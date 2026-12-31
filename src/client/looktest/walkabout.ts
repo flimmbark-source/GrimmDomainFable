@@ -44,7 +44,7 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
   look();
 
   const vel = new THREE.Vector2(), steer = new THREE.Vector2(), aim = new THREE.Vector3(p.x, 0, p.z + 4), push = new THREE.Vector2();
-  const control = { sneaking: false, /** Face the cursor even while running. */ combat: false, down: false, speed: 1, gathering: 0, /** Swollen with strength, 0..1. */ mighty: 0 };
+  const control = { sneaking: false, down: false, speed: 1, gathering: 0, /** Swollen with strength, 0..1. */ mighty: 0 };
   const dash = { x: 0, z: 0, left: 0, safe: 0 };
   let facing = 0.35, toss: Toss | null = null, pop = 0, bulk = 0;
   const vials: Vial[] = [];
@@ -123,7 +123,8 @@ export function createWalkabout(scene: THREE.Scene, heightAt: (x: number, z: num
 
       const speed = vel.length(), going = speed > 0.4, run = Math.atan2(vel.x, vel.y);
       const target = toss ? yawTo(toss.at()) : yawTo(aim);
-      const want = dash.left > 0 ? run : control.combat || her.casting || !going ? target : run;
+      // She always looks where she is aiming, whichever way her feet are going.
+      const want = dash.left > 0 ? run : target;
       if (!control.down && control.gathering <= 0) facing += wrap(want - facing) * (1 - Math.exp(-(dash.left > 0 ? 40 : 20) * dt));
       const across = wrap(run - facing), ahead = Math.cos(across);
       her.lean += ((going ? Math.sin(across) * Math.min(1, speed / MOVE.speed) : 0) - her.lean) * Math.min(1, dt * 12);

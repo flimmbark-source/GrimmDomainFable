@@ -7,6 +7,8 @@ export interface PadState {
   pressed(button: number): boolean;
   /** Any deliberate input this frame. */
   active: boolean;
+  /** Clearly meant: a button, or a stick pushed well past where a worn one drifts. */
+  firm: boolean;
 }
 export const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, select: 8, start: 9, up: 12, down: 13, left: 14, right: 15 };
 export type PadStyle = 'xbox' | 'playstation';
@@ -55,6 +57,7 @@ export function createPad() {
         held: (b) => now[b] ?? false,
         pressed: (b) => (now[b] ?? false) && !(was[b] ?? false),
         active: now.some(Boolean) || Math.hypot(move.x, move.y, aim.x, aim.y) > 0,
+        firm: now.some(Boolean) || Math.max(Math.hypot(move.x, move.y), Math.hypot(aim.x, aim.y)) > 0.25,
       };
     },
     get style(): PadStyle {

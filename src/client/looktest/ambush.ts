@@ -1097,7 +1097,7 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
       lookRound();
       mind();
       const chasing = state.mood === 'hunted' || state.mood === 'searching';
-      hero.control.combat = chasing || input.fire;
+      
       const scouts = foes.filter((f) => alive(f) && f.role === 'scout');
       if (state.mood === 'calm' && !state.offers.length && !state.brewing && scouts.length < Math.min(4, state.petals + state.night)) { scoutIn -= dt; if (scoutIn <= 0) { sendScout(); scoutIn = RULES.nextScout; } }
       // Scouts left far behind are let go, so new ones can come from somewhere useful.
@@ -1189,6 +1189,10 @@ export function createAmbush(scene: THREE.Scene, hero: Walkabout, trunks: { x: n
         f.body.root.rotation.y = f.yaw;
       });
       flyArrows(dt);
+      if (state.mood !== 'dead' && !state.mixing && hero.control.gathering <= 0) {
+        const p = hero.position, yaw = Math.atan2(hero.aim.x - p.x, hero.aim.z - p.z);
+        fx.thread(p.x, p.z, yaw, reachOf(p.x, p.z, Math.sin(yaw), Math.cos(yaw), RULES.shot.range), input.fire || state.mood !== 'calm' ? 0.85 : 0.6);
+      }
       // The most suspicious pair of eyes on her decides how open the great eye is.
       let watcher: Foe | null = null;
       for (const f of foes) if (alive(f) && f.role !== 'hunter' && f.aware > (watcher?.aware ?? 0)) watcher = f;

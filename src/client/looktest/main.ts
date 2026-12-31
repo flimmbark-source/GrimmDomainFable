@@ -810,10 +810,13 @@ function showLabels(): void {
 showLabels();
 /** Stick aim: the direction is hers, the distance snaps to an enemy roughly in line. */
 const stickAim = V(0, 0, 1);
+let aimedAt = -1e9;
 function aimPad(p: PadState, turnX: (x: number, y: number) => number, turnZ: (x: number, y: number) => number): void {
   const h = hero.position, pull = Math.hypot(p.aim.x, p.aim.y);
   const foes = ambush.foes.filter((f) => f.live && f.act !== 'dead').map((f) => ({ f, d: Math.hypot(f.x - h.x, f.z - h.z) })).filter((o) => o.d < RULES.burst.range + 0.5);
   let far = 5;
+  if (pull > 0.15) aimedAt = performance.now();
+  const holding = performance.now() - aimedAt < 900;
   if (pull > 0.15) {
     stickAim.set(turnX(p.aim.x, p.aim.y), 0, turnZ(p.aim.x, p.aim.y)).normalize();
     far = 2.5 + pull * 6;
@@ -822,6 +825,8 @@ function aimPad(p: PadState, turnX: (x: number, y: number) => number, turnZ: (x:
       const inLine = ((f.x - h.x) * stickAim.x + (f.z - h.z) * stickAim.z) / (d || 1);
       if (inLine > best) { best = inLine; far = d; }
     }
+  } else if (holding) {
+    // Just let go of the stick: keep pointing there for a moment.
   } else if (foes.length && ambush.state.mood === 'hunted') {
     // Hands off the stick: point at the thick of them, so a burst is never wasted.
     let most = -1, pickX = 0, pickZ = 0;
@@ -839,7 +844,8 @@ function readPad(): boolean {
   const p = pad.read();
   if (pad.blocked && !told) { told = true; document.querySelector('#keys')!.append('Controller: blocked in this window'); }
   if (!p) { if (device === 'pad') useDevice('keys'); return false; }
-  if (p.active) { padAt = performance.now(); useDevice('pad'); wakeSound(); }
+  // A worn stick that never quite rests must not take over from the mouse.
+  if (p.firm) { padAt = performance.now(); useDevice('pad'); wakeSound(); }
   if (device !== 'pad') return false;
   if (p.pressed(BUTTON.start) && !dead()) { lock.pause(); return true; }
   if (dead()) { if (p.pressed(BUTTON.a) || p.pressed(BUTTON.start)) restart(); hero.steer.set(0, 0); return true; }

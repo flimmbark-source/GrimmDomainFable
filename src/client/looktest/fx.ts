@@ -19,7 +19,7 @@ export function createFx(scene: THREE.Scene, heightAt: (x: number, z: number) =>
   const warnMesh = pool(WARNS, new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3a1c, transparent: true, opacity: 0.34, depthWrite: false }));
   warnMesh.renderOrder = 3;
   // Lanes: where an arrow or a leaping Hound is about to go. Each follows the ground.
-  const LANES = 8, STEPS = 12;
+  const LANES = 9, STEPS = 12;
   const laneShape = new THREE.BufferGeometry(), lanePos = new THREE.BufferAttribute(new Float32Array(LANES * (STEPS + 1) * 6), 3), laneShade = new THREE.BufferAttribute(new Float32Array(LANES * (STEPS + 1) * 8), 4);
   laneShape.setAttribute('position', lanePos);
   laneShape.setAttribute('color', laneShade);
@@ -79,6 +79,13 @@ export function createFx(scene: THREE.Scene, heightAt: (x: number, z: number) =>
         laneShade.setXYZW(n, 1, locked ? 0.75 : 0.16, locked ? 0.4 : 0.06, locked ? 0.75 : i / STEPS <= u ? 0.5 : 0.16);
       }
       lanes += 1;
+    },
+    /** Her own line of aim: a pale thread that fades out along its length. */
+    thread(x: number, z: number, yaw: number, length: number, strength: number): void {
+      const n = lanes;
+      this.lane(x, z, yaw, length, 0.13, 1, false);
+      if (lanes === n) return;
+      for (let i = 0; i <= STEPS; i += 1) for (const k of [0, 1]) laneShade.setXYZW((n * (STEPS + 1) + i) * 2 + k, 1, 0.93, 0.7, i < 1 ? 0 : strength * (1 - (i / STEPS) * 0.85));
     },
     /** Returns how many motes reached her this frame. */
     update(dt: number, target: THREE.Vector3): number {
