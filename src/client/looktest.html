@@ -90,7 +90,7 @@
       #gate strong { font: bold clamp(38px, 7vw, 64px)/1 Georgia, serif; color: #ffe08a; text-shadow: 0 3px 14px #000; margin-bottom: 8px; }
       #gate button { min-width: 230px; padding: 14px 26px; border: 3px solid #8c6f42; border-radius: 10px; background: linear-gradient(#46362a, #1f1610); color: #ffe9b0; font: bold 24px/1 Georgia, serif; box-shadow: 0 0 0 2px #15100b, 0 8px 24px rgba(0, 0, 0, 0.6); cursor: pointer; }
       #gate button:hover, #gate button:focus-visible { border-color: #ffe08a; outline: 0; } #gate #playFull { border-color: #8ff5d8; background: linear-gradient(#2f6a5e, #17372f); }
-      #gate #playWindow { font-size: 16px; padding: 10px; } #playFull b { color: #8ff06a; margin-left: 10px; } #playFull b:empty { display: none; } #goal { margin: 6px 0 0; font-size: 19px; color: #dff2ff; } #gateKeys { margin-top: 10px; text-shadow: 0 1px 3px #000; }
+      #gate #playWindow { font-size: 16px; padding: 10px; } #playFull b { color: #8ff06a; margin-left: 10px; } #playFull b:empty { display: none; } #slowNote { display: none; max-width: 460px; margin: 10px auto 0; padding: 10px 14px; border: 2px solid #ff9a4a; border-radius: 8px; background: rgba(30, 14, 6, 0.85); color: #ffd9b0; } #goal { margin: 6px 0 0; font-size: 19px; color: #dff2ff; } #gateKeys { margin-top: 10px; text-shadow: 0 1px 3px #000; }
       [data-device='pad'] #cards button > b { display: none; }
       #cards img { width: 64px; height: 64px; object-fit: contain; } #cards strong { font-size: 19px; color: #ffe08a; }
       #cards b { position: absolute; left: 9px; top: 6px; font-size: 17px; color: #ffe9b0; }
@@ -144,7 +144,7 @@
     <div id="keys"></div>
     <div id="fps"></div>
     <div id="cross"><svg viewBox="-16 -16 32 32" width="32" height="32"><g fill="none" stroke-linecap="round"><path d="M0 -13V-6M0 13V6M-13 0H-6M13 0H6" stroke="#120c08" stroke-width="6"/><path d="M0 -13V-6M0 13V6M-13 0H-6M13 0H6" stroke="#ffe9b0" stroke-width="2.6"/></g><circle r="2" fill="#ffe9b0" stroke="#120c08"/></svg></div>
-    <div id="gate"><strong>Dark Wood</strong><button id="playFull">Play<b></b></button><button id="playWindow">Play in window</button><p id="goal">Find the Moonpetals. Bring them to the gate.</p><div id="gateKeys"></div></div>
+    <div id="gate"><strong>Dark Wood</strong><button id="playFull">Play<b></b></button><button id="playWindow">Play in window</button><p id="goal">Find the Moonpetals. Bring them to the gate.</p><div id="gateKeys"></div><p id="slowNote">Graphics acceleration is off in this browser, so the game will be slow. Turn it on in the browser's System settings, then restart the browser.</p></div>
     <button id="over"><strong>Slain</strong><div id="haul"></div><div id="tally"></div><span>R: rise again</span></button>
     <script type="module" src="./looktest/main.ts"></script>
   </body>

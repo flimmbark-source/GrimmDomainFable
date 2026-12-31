@@ -122,13 +122,28 @@ export function flame(time: { value: number }, w: number, h: number): THREE.Mesh
   return new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
 }
 
+/** Cloudy noise that repeats, made once: looking it up is far cheaper than working it out for every pixel of mist. */
+const cloud = (() => {
+  const n = 128, data = new Uint8Array(n * n), hash = (x: number, y: number, k: number) => { const v = Math.sin(((x + k) % k) * 127.1 + ((y + k) % k) * 311.7 + k) * 43758.5453; return v - Math.floor(v); };
+  const layer = (x: number, y: number, k: number) => { const u = (x / n) * k, v = (y / n) * k, a = Math.floor(u), b = Math.floor(v), f = u - a, g = v - b, s = f * f * (3 - 2 * f), t = g * g * (3 - 2 * g); return (hash(a, b, k) * (1 - s) + hash(a + 1, b, k) * s) * (1 - t) + (hash(a, b + 1, k) * (1 - s) + hash(a + 1, b + 1, k) * s) * t; };
+  for (let y = 0; y < n; y += 1) for (let x = 0; x < n; x += 1) data[y * n + x] = 255 * (layer(x, y, 8) * 0.55 + layer(x, y, 17) * 0.3 + layer(x, y, 34) * 0.15);
+  const t = new THREE.DataTexture(data, n, n, THREE.RedFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+})();
 /** Soft drifting mist or smoke. */
 export function mist(time: { value: number }, w: number, h: number, colour: number, strength: number, rise = 0): THREE.Mesh {
   const mat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
-    uniforms: { uTime: time, size: { value: new THREE.Vector2(w, h) }, c: { value: new THREE.Color(colour) } },
-    vertexShader: BILLBOARD, fragmentShader: `varying vec2 vUv; uniform float uTime; uniform vec3 c; ${NOISE}
+    uniforms: { uTime: time, size: { value: new THREE.Vector2(w, h) }, c: { value: new THREE.Color(colour) }, cloud: { value: cloud } },
+    vertexShader: BILLBOARD, fragmentShader: `varying vec2 vUv; uniform float uTime; uniform vec3 c; uniform sampler2D cloud;
       void main() { vec2 p = vUv * 2.0 - 1.0; float edge = smoothstep(1.0, 0.15, length(p));
-        float n = fbm(vUv * vec2(3.0, 2.0) + vec2(uTime * 0.05, -uTime * ${rise.toFixed(2)}));
+        if (edge < 0.01) discard;
+        float n = texture2D(cloud, (vUv * vec2(3.0, 2.0) + vec2(uTime * 0.05, -uTime * ${rise.toFixed(2)})) / 8.0).r;
         gl_FragColor = vec4(c, edge * smoothstep(0.3, 0.85, n) * ${strength.toFixed(2)});
         #include <colorspace_fragment>
       }` });

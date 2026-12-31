@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { bakeScenery } from './bake.ts';
 import { createGroundTiles, type GroundTile, flame, foliage, groundBlend, heroView, mist, painted, projected, texture } from './materials.ts';
 import { RULES, createAmbush, type Mood } from './ambush.ts';
+import { TURNS, createCrowns, type Crown } from './crowns.ts';
 import { createChart } from './chart.ts';
 import { createLock } from './lock.ts';
 import { createMixer } from './mixer.ts';
@@ -19,7 +20,9 @@ import { CACHES, EDGE, GATE, SITES, heightAt, roadDistance as pathDistance, site
 import { between, block, limb, merge, noise3, paint, part, rng, rock, smooth, tree, type TreeShape } from './shapes.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' });
+/** Remembered from last time: how much detail this machine managed, and a little more to see if it can. */
+const managed = (() => { try { return Math.min(1, Math.max(0.4, (Number(localStorage.getItem('dark-wood-detail') ?? 1) || 1) * 1.15)); } catch { return 1; } })();
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2 && managed > 0.75, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -99,13 +102,16 @@ function batches<T extends { x: number; z: number }>(spots: T[], size: number): 
   for (const s of spots) { const k = `${Math.round(s.x / size)}|${Math.round(s.z / size)}`; (m.get(k) ?? m.set(k, []).get(k)!).push(s); }
   return [...m.values()];
 }
+const turnOf = (s: Spot) => Math.floor(Math.abs(s.x * 12.9 + s.z * 7.7)) % TURNS;
+/** The real leaves: they cast their shadows while loading, then make way for the pictures. */
+const leafy: THREE.InstancedMesh[] = [];
 function plant(shape: TreeShape, all: Spot[], leaves: THREE.Material): void {
   const place = (g: THREE.BufferGeometry, m: THREE.Material, spots: Spot[], receive = true) => {
     const mesh = new THREE.InstancedMesh(g, m, spots.length);
     const o = new THREE.Object3D();
-    spots.forEach((s, i) => {
+    [...spots].sort((a, b) => b.z - a.z).forEach((s, i) => {
       o.position.set(s.x, heightAt(s.x, s.z) - 0.1, s.z);
-      o.rotation.y = (s.x * 12.9 + s.z * 7.7) % 6.28;
+      o.rotation.y = (turnOf(s) / TURNS) * Math.PI * 2;
       o.scale.setScalar(s.s);
       o.updateMatrix();
       mesh.setMatrixAt(i, o.matrix);
@@ -114,14 +120,16 @@ function plant(shape: TreeShape, all: Spot[], leaves: THREE.Material): void {
     mesh.receiveShadow = receive;
     mesh.computeBoundingSphere();
     scene.add(mesh);
+    return mesh;
   };
   for (const spots of batches(all, 26)) {
     place(shape.wood, bark, spots);
-    if (shape.crown) place(shape.crown, leaves, spots, false);
+    if (shape.crown) leafy.push(place(shape.crown, leaves, spots, false));
   }
 }
 /** Room for the roads and places, and no crown standing in front of them: the camera looks from the south, so a tree hides the ground to its north. */
 const clearOfPlaces = (x: number, z: number) => pathDistance(x, z) >= 3.3 && pathDistance(x, z - 2.5) >= 2.9 && pathDistance(x, z - 5) >= 2 && siteDistance(x, z) > 9.5 && siteDistance(x, z - 5) > 8.5 && Math.hypot(x - GATE.x, z - GATE.z) > 6 && CACHES.every((c) => Math.hypot(c.x - x, c.z - z) > 3.2);
+let crowns: ReturnType<typeof createCrowns>;
 function buildForest(): void {
   const shapes = [
     tree(3, { height: 9.5, girth: 0.62, crook: 0.7, branches: 6, crown: 2.1 }),
@@ -155,6 +163,9 @@ function buildForest(): void {
     placed += 1;
   }
   shapes.forEach((s, i) => { if (groups[i]!.length) plant(s, groups[i]!, i === 3 ? rustLeaves : greenLeaves); });
+  crowns = createCrowns(shapes.slice(0, 4).map((s, i) => ({ shape: s.crown!, leaves: i === 3 ? rustLeaves : greenLeaves })), time);
+  const tops: Crown[] = groups.slice(0, 4).flatMap((g, kind) => g.map((s) => ({ x: s.x, y: heightAt(s.x, s.z) - 0.1, z: s.z, s: s.s, turn: turnOf(s), kind, warm: 0.5 * (1 - smooth(7, 15, Math.hypot(s.x - FIRE.x, s.z - FIRE.z))) })));
+  for (const list of batches(tops, 26)) { const m = crowns.batch(list); m.userData.live = true; scene.add(m); }
   // The witch-oak: one huge old tree holding the west side of the clearing.
   const oak = { x: -10.6, z: -4.6, s: 1 };
   addTrunk({ ...oak, s: 2.1 });
@@ -659,10 +670,10 @@ function aim(): void {
   camera.position.set(view.focus.x + Math.sin(view.yaw) * flat, view.focus.y + Math.sin(view.tilt) * view.distance, view.focus.z + Math.cos(view.yaw) * flat);
   camera.lookAt(view.focus);
 }
-// Render at up to about 1.8 million pixels, and drop further if the machine struggles.
-let quality = 1;
+// Render at up to about 1.5 million pixels, and drop further if the machine struggles.
+let quality = managed;
 function resize(): void {
-  const cap = Math.sqrt(1.8e6 / (innerWidth * innerHeight));
+  const cap = Math.sqrt(1.5e6 / (innerWidth * innerHeight));
   renderer.setPixelRatio(Math.min(devicePixelRatio, cap) * quality);
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
@@ -1042,6 +1053,7 @@ const label = document.querySelector('#fps')!;
 const info = renderer.getContext().getExtension('WEBGL_debug_renderer_info');
 const raw = String(renderer.getContext().getParameter(info ? info.UNMASKED_RENDERER_WEBGL : renderer.getContext().RENDERER));
 const chip = /swiftshader|llvmpipe|basic render|software/i.test(raw) ? 'NO GRAPHICS ACCELERATION' : raw.replace(/^ANGLE \((?:[^,]*, )?/, '').replace(/ ?(\(0x|Direct3D|OpenGL|, ).*$/, '').replace(/\)$/, '');
+if (chip === 'NO GRAPHICS ACCELERATION') document.querySelector<HTMLElement>('#slowNote')!.style.display = 'block';
 let slow = 0;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let frames = 0, since = performance.now(), last = since;
@@ -1072,6 +1084,9 @@ function draw(now: number): void {
   drawn = dt;
   if (!params.has('hold')) { if (lock.paused) waitForPad(); else tick(dt); }
   if (!still) follow(dt);
+  // Deep in the wood the camp's lights reach nothing, so nothing should pay for them.
+  const lit = Math.hypot(view.focus.x - FIRE.x, view.focus.z - FIRE.z) < 32;
+  for (const f of flickers) f.light.visible = lit;
   for (const f of flickers) f.light.intensity = f.base * (0.9 + 0.1 * Math.sin(time.value * f.speed) + 0.07 * Math.sin(time.value * f.speed * 2.3 + 1));
   for (const e of embers) {
     const p = e.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -1092,9 +1107,15 @@ function draw(now: number): void {
   if (now - since > 1000) {
     const fps = Math.round((frames * 1000) / (now - since));
     label.textContent = `${fps} fps · ${Math.round(quality * 100)}% detail · ${chip}`;
-    // Two slow seconds in a row lower the resolution; it never drops below half.
-    slow = fps < 50 && !params.has('fixed') && document.visibilityState === 'visible' ? slow + 1 : 0;
-    if (slow >= 2 && quality > 0.5) { quality = Math.max(0.5, quality * 0.82); slow = 0; resize(); renderer.render(scene, camera); }
+    // Drop straight to the detail this machine can hold: at once if it is struggling, after two slow seconds if it is only a little behind.
+    slow = fps < 52 && !params.has('fixed') && document.visibilityState === 'visible' && !lock.paused ? slow + (fps < 34 ? 2 : 1) : 0;
+    if (slow >= 2 && quality > 0.4) {
+      quality = Math.max(0.4, quality * Math.max(0.6, Math.sqrt(fps / 60)));
+      slow = 0;
+      try { localStorage.setItem('dark-wood-detail', String(quality)); } catch { /* private window */ }
+      resize();
+      renderer.render(scene, camera);
+    }
     frames = 0;
     since = now;
   }
@@ -1104,10 +1125,19 @@ function draw(now: number): void {
 // The scenery never moves, so its shadows are drawn once, when the leaf textures are in.
 renderer.shadowMap.autoUpdate = false;
 let sharpen: ((x: number, z: number, all?: boolean) => void) | null = null;
-THREE.DefaultLoadingManager.onLoad = () => { sharpen = createGroundTiles(renderer, tiles, TILE, blend); sharpen(START.x, START.z, true); renderer.shadowMap.needsUpdate = true;
+THREE.DefaultLoadingManager.onLoad = () => {
+  aim();
+  camera.updateMatrixWorld();
+  crowns.paint(renderer, camera, scene.children.filter((o): o is THREE.Light => o instanceof THREE.HemisphereLight || o instanceof THREE.DirectionalLight));
+  sharpen = createGroundTiles(renderer, tiles, TILE, blend); sharpen(START.x, START.z, true); renderer.shadowMap.needsUpdate = true;
   // Show the pack once behind the loading screen, so its first appearance never stutters.
   ambush.foes.forEach((f) => { f.body.root.visible = true; f.body.root.position.set(0, -6, 0); });
   aim();
+  renderer.render(scene, camera);
+  // The shadows are drawn: the real leaves have done their work.
+  for (const m of leafy) { m.removeFromParent(); m.dispose(); m.geometry.dispose(); }
+  // And once without the camp's lights, so walking away from it never stutters either.
+  for (const f of flickers) f.light.visible = false;
   renderer.render(scene, camera);
   ambush.foes.forEach((f) => { f.body.root.visible = false; });
   since = last = performance.now();
